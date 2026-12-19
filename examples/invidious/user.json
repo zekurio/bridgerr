@@ -1,0 +1,9 @@
+{
+  "sub": "4c1f2a7e-8d3b-4e5f-9a6b-0c1d2e3f4a5b",
+  "username": "Zekurio",
+  "email": "zekurio@example.com",
+  "name": "Zekurio",
+  "groups": ["Invidious", "invidious"],
+  "active": true,
+  "claims": { "preferred_username": "Zekurio", "groups": ["invidious"] }
+}

@@ -1,0 +1,92 @@
+# bridgerr + Pocket ID + Invidious: sample configuration.
+#
+# Unmaintained reference recipe. Replace every example.com host, then run
+#   bridgerr validate --config /etc/bridgerr/config.yaml
+# The secret files named below must exist on the machine that runs bridgerr;
+# see README.md ("Validating this file") for what to expect elsewhere.
+
+server:
+  listen: 127.0.0.1:8080
+  # bridgerr needs its own (sub)domain. Pocket ID's redirect URI is
+  # <base_url>/auth/callback, its SCIM endpoint <base_url>/scim/v2.
+  base_url: https://accounts.example.com
+  session_ttl: 12h
+
+database:
+  path: /var/lib/bridgerr/bridgerr.db
+  audit_retention: 180d
+
+oidc:
+  name: Pocket ID
+  issuer: https://id.example.com
+  client_id: 00000000-0000-0000-0000-000000000000 # the Pocket ID OIDC client's ID
+  # Leave client_secret out if the Pocket ID client is a "public client"
+  # (PKCE only). bridgerr always uses Authorization Code + PKCE.
+  client_secret: { credential: oidc-client-secret } # systemd LoadCredential=oidc-client-secret:/path
+  # Defaults, shown for clarity. Pocket ID's "groups" claim holds group names.
+  scopes: [openid, profile, email, groups]
+  groups_claim: groups
+  username_claim: preferred_username
+
+scim:
+  enabled: true
+  # The same random string goes into Pocket ID's SCIM provider "Token" field.
+  token: { credential: scim-token }
+
+# Group membership source: "auto" (default) uses SCIM memberships once Pocket
+# ID has pushed any group, the OIDC claim until then. Pocket ID's OIDC claim
+# carries the group NAME, its SCIM pushes the group FRIENDLY NAME. List both
+# spellings when they differ (here: name "bridgerr_admins", friendly name
+# "bridgerr admins").
+groups_source: auto
+admin_groups: [bridgerr_admins, bridgerr admins]
+
+connections:
+  invidious_db:
+    type: postgres
+    # DSN of the least-privilege role from README.md, e.g.
+    #   postgres://bridgerr_invidious@/invidious?host=/run/postgresql
+    #   postgres://bridgerr_invidious:PASSWORD@db.internal:5432/invidious?sslmode=verify-full
+    # Kept out of this file: a systemd credential (LoadCredential=) ...
+    dsn: { credential: invidious-dsn }
+    # ... or a file readable only by bridgerr:
+    # dsn: { file: /run/secrets/bridgerr/invidious-dsn }
+    max_conns: 2
+    timeout: 10s
+
+services:
+  invidious:
+    name: Invidious
+    description: Ad-free YouTube front-end
+    url: https://invidious.example.com
+    icon: 📺
+    script: invidious.js # looked up in scripts_dir (default ./scripts), then next to this file
+    connections: { db: invidious_db } # the script uses ctx.conn.db
+    access:
+      # Pocket ID group name and friendly name (see groups_source above).
+      groups: [invidious, Invidious]
+    # manual: users press "Create account" in the portal and see their
+    # password once. auto: accounts appear as soon as a user is eligible
+    # (also when nobody is watching, e.g. after a SCIM push); the one-time
+    # password is then discarded and the user gets one with "Reset password".
+    provision: manual
+    # Losing access (removed from the group, disabled or deleted in Pocket
+    # ID) suspends the account: password locked, sessions and tokens
+    # deleted, data kept. Regaining access resumes it with new credentials.
+    on_revoke: suspend
+    settings:
+      # API credential handed out on register/resume/rotate:
+      #   session  an Invidious session id for `Cookie: SID=…` (default, needs nothing else)
+      #   signed   a bearer token signed with Invidious's hmac_key (set keys.hmac below)
+      #   none     password only
+      api_token: session
+      # token_scopes: [":*"]          # signed tokens only
+      # token_expire_days: 0          # signed tokens only, 0 = never
+      # preferences: { locale: en-US, dark_mode: dark }  # stored for new accounts; omitted keys follow the instance defaults
+      # allow_rename: true            # false: refuse username changes (link shows the error)
+      # drop_feed_views: false        # true only if this role may drop Invidious's feed views (see README)
+    # Only for api_token: signed. The hmac_key from Invidious's config.yml,
+    # read from a file or credential. The script can sign with it
+    # (ctx.keys.hmac) but cannot read it.
+    # keys:
+    #   hmac: { credential: invidious-hmac-key }

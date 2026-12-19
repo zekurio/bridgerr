@@ -1,0 +1,107 @@
+# Builds every package and runs the checks, then pushes what it built to the
+# binary cache.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+            vm-tests: true
+          # The arm runners have no KVM, so they skip the NixOS VM test.
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+            vm-tests: false
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/local/.ghcup
+          df -h /
+
+      - uses: actions/checkout@v7
+
+      - name: Enable KVM
+        if: matrix.vm-tests
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            extra-substituters = https://cache.zekurio.me/zekurio
+            extra-trusted-public-keys = zekurio:G+JTWo2guoIkJkulhc/yIuW5iP2HSihgqxYWofoTISg=
+
+      - name: Build
+        shell: bash
+        env:
+          SYSTEM: ${{ matrix.system }}
+          VM_TESTS: ${{ matrix.vm-tests }}
+        run: |
+          nix eval --raw ".#checks.$SYSTEM" --apply "
+            checks: builtins.concatStringsSep \"\\n\" (map (name: \".#checks.$SYSTEM.\${name}\")
+              (builtins.filter (name: $VM_TESTS || !(checks.\${name} ? driverInteractive))
+                (builtins.attrNames checks)))" \
+            | xargs -r nix build -L --no-link --keep-going --print-out-paths \
+            | tee "$RUNNER_TEMP/bridgerr-paths"
+          nix build -L --no-link --print-out-paths ".#packages.$SYSTEM.bridgerr-web" \
+            | tee -a "$RUNNER_TEMP/bridgerr-paths"
+          test -s "$RUNNER_TEMP/bridgerr-paths"
+
+      # Push the checked output closures directly to R2 over S3 multipart.
+      - name: Publish checked outputs
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: "true"
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          NIX_SIGNING_KEY: ${{ secrets.NIX_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$AWS_ACCESS_KEY_ID"
+          test -n "$AWS_SECRET_ACCESS_KEY"
+          test -n "$NIX_SIGNING_KEY"
+
+          umask 077
+          key_file="$RUNNER_TEMP/nix-signing.key"
+          printf '%s' "$NIX_SIGNING_KEY" > "$key_file"
+          trap 'rm -f "$key_file"' EXIT
+
+          nix copy --stdin \
+            --to "s3://nix-cache/zekurio?endpoint=https://04de66ad96a4d9db030547f44899566f.r2.cloudflarestorage.com&region=auto&compression=zstd&multipart-upload=true&multipart-chunk-size=33554432&secret-key=$key_file" \
+            < "$RUNNER_TEMP/bridgerr-paths"
+
+          # Keep nix-cache-info populated and fresh under the 30-day R2
+          # lifecycle rule as long as builds continue publishing.
+          if command -v aws >/dev/null 2>&1; then
+            printf 'StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 41\n' \
+              | aws s3 cp - s3://nix-cache/zekurio/nix-cache-info \
+                  --endpoint-url https://04de66ad96a4d9db030547f44899566f.r2.cloudflarestorage.com \
+                  --region auto \
+                  --content-type text/x-nix-cache-info
+          fi

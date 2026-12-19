@@ -1,0 +1,14 @@
+{
+  "db": {
+    "query": [
+      { "match": "/\\* register:exists \\*/", "rows": [] },
+      { "match": "/\\* (register|update):orphans \\*/", "rows": [ { "n": 0 } ] },
+      { "match": "/\\* update:taken \\*/", "rows": [] },
+      { "match": "/\\* status \\*/", "rows": [ { "email": "zekurio", "locked": false, "subscriptions": 42, "watched": 317, "playlists": 3, "sessions": 2 } ] },
+      { "match": "FROM users WHERE email = \\$1", "rows": [ { "email": "zekurio", "locked": false } ] }
+    ],
+    "exec": [
+      { "match": "^DELETE FROM session_ids WHERE email = \\$1$", "rowsAffected": 0 }
+    ]
+  }
+}
