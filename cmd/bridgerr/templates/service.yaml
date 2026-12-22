@@ -1,0 +1,7 @@
+name: {{.Name}}
+script: {{.ID}}.js
+connections: { {{.Alias}}: {{.Connection}} }
+access:
+  groups: [{{.ID}}] # who may have an account; leave access out for everyone
+provision: manual # auto creates accounts without asking the user
+on_revoke: suspend # what happens when somebody loses access: suspend, delete (a week later) or ignore

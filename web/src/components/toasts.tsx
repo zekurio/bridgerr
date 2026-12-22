@@ -6,7 +6,9 @@ import {
   ToastRegion,
   ToastTitle,
 } from "@ui-sdk/solid/toast";
+import { createSignal, onSettled, Show } from "solid-js";
 import { ApiError, errorMessage } from "../api/client";
+import { AuditRef } from "./AuditRef";
 import { IconAlert, IconCheck, IconInfo, IconX } from "./icons";
 
 const toaster = createToaster();
@@ -19,26 +21,32 @@ export const notify = {
     toaster.info(title, { description, duration: 6000 });
   },
   error(err: unknown, title?: string) {
-    const ref =
-      err instanceof ApiError && err.auditId !== undefined
-        ? `Reference: audit #${err.auditId}`
-        : undefined;
     toaster.error(title ?? errorMessage(err), {
-      description: title ? [errorMessage(err), ref].filter(Boolean).join(" ") : ref,
+      description: title ? errorMessage(err) : undefined,
+      data: err instanceof ApiError ? err.auditId : undefined,
       duration: 10000,
     });
   },
 };
 
+/** Below this width the buttons of an app are at the bottom of the screen, so toasts are not. */
+const PHONE = window.matchMedia("(max-width: 60rem)");
+
 export function Toasts() {
+  const [phone, setPhone] = createSignal(PHONE.matches);
+  onSettled(() => {
+    const update = () => setPhone(PHONE.matches);
+    PHONE.addEventListener("change", update);
+    return () => PHONE.removeEventListener("change", update);
+  });
   return (
-    <ToastRegion toaster={toaster} side="bottom" align="end" maxVisible={4} class="toast-region">
-      {() => (
+    <ToastRegion toaster={toaster} side={phone() ? "top" : "bottom"} align="end" maxVisible={4} class="toast-region">
+      {(toast) => (
         <Toast class="toast">
-          <div class="flex items-start gap-2.5 py-3 ps-3 pe-2">
-            <span class="mt-0.5 flex-none">
+          <div class="flex items-center gap-3 py-2 ps-5 pe-2">
+            <span class="flex-none">
               <span data-show="success">
-                <IconCheck class="size-4 text-[var(--st-active)]" />
+                <IconCheck class="size-4 text-accent" />
               </span>
               <span data-show="error">
                 <IconAlert class="size-4 text-danger" />
@@ -48,10 +56,20 @@ export function Toasts() {
               </span>
             </span>
             <div class="min-w-0 flex-1">
-              <ToastTitle class="m-0 font-semibold" />
-              <ToastDescription class="m-0 text-[0.8125rem] text-ink-2 empty:hidden" />
+              <ToastTitle class="m-0 py-1.5 font-semibold" />
+              <ToastDescription class="m-0 -mt-1 pb-1.5 text-base text-ink-2 wrap-anywhere empty:hidden">
+                {toast.description}
+                <Show when={typeof toast.data === "number" && toast.data}>
+                  {(id) => (
+                    <>
+                      {" "}
+                      Reference: <AuditRef id={id()} />
+                    </>
+                  )}
+                </Show>
+              </ToastDescription>
             </div>
-            <ToastClose class="btn -my-1" data-variant="ghost" data-size="icon" aria-label="Dismiss">
+            <ToastClose class="btn" data-variant="ghost" data-size="icon" aria-label="Dismiss">
               <IconX />
             </ToastClose>
           </div>

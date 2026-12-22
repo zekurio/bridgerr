@@ -1,0 +1,182 @@
+# bridgerr test invidious.test.yaml
+#
+# The whole life of an account with the default settings, and every reason the
+# adapter has to refuse, against made-up answers of Invidious's database.
+script: invidious.js
+url: https://invidious.example.com
+user: { username: Zekurio, email: zekurio@example.com }
+
+# The answers of a healthy database: the wanted name is free, the account is
+# there. Steps put their own answers in front of these.
+fixtures:
+  db:
+    query:
+      - { match: "^SELECT email FROM users WHERE lower\\(email\\)", rows: [] }
+      - { match: "^SELECT count\\(\\*\\)::int AS n FROM playlists", rows: [{ n: 0 }] }
+      - { match: "^SELECT email FROM users WHERE email = \\$1", rows: [{ email: zekurio }] }
+      - match: ^SELECT u.email
+        rows: [{ email: zekurio, locked: false, subscriptions: 42, watched: 317, playlists: 3, sessions: 2 }]
+    exec:
+      - { match: "^DELETE FROM session_ids WHERE email = \\$1$", rowsAffected: 0 }
+      - { match: ^INSERT INTO users }
+      - { match: ^INSERT INTO session_ids }
+      - { match: ^UPDATE users SET }
+      - { match: ^UPDATE session_ids SET email, rowsAffected: 2 }
+      - { match: ^UPDATE playlists SET author, rowsAffected: 3 }
+      - { match: ^DELETE FROM session_ids WHERE email = \$1 AND, rowsAffected: 1 }
+      - { match: ^DELETE FROM playlist_videos, rowsAffected: 12 }
+      - { match: ^DELETE FROM playlists, rowsAffected: 3 }
+      - { match: ^DELETE FROM users }
+
+steps:
+  # --- names ---------------------------------------------------------------
+  - run: options
+    name: signs in with the lower case username
+    expect: { options: { username: zekurio } }
+
+  - run: options
+    name: needs a username
+    user: { username: "  " }
+    expect: { userError: /no username/ }
+
+  - run: options
+    name: refuses a name Invidious would cut off
+    user: { username: ääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääää }
+    expect: { userError: /longer than 254 bytes/ }
+
+  # --- find ----------------------------------------------------------------
+  - run: find
+    name: finds nothing while the name is free
+    user: { username: Zekurio }
+    expect: { exists: false }
+
+  - run: find
+    name: finds an account in any spelling
+    fixtures:
+      db: { query: [{ match: "lower\\(email\\)", rows: [{ email: Zekurio }] }] }
+    expect: { externalId: Zekurio, info: { Account: Zekurio } }
+
+  # --- register ------------------------------------------------------------
+  - run: register
+    name: never takes over an existing account
+    fixtures:
+      db: { query: [{ match: "lower\\(email\\)", rows: [{ email: Zekurio }] }] }
+    expect: { userError: /"Zekurio" already exists/ }
+
+  - run: register
+    name: refuses a name with playlists of a deleted account
+    fixtures:
+      db: { query: [{ match: FROM playlists, rows: [{ n: 4 }] }] }
+    expect: { userError: "/still holds 4 playlist/" }
+
+  - run: register
+    name: refuses a name somebody takes at the same moment
+    fixtures:
+      db:
+        exec:
+          - { match: ^INSERT INTO users, error: duplicate key, code: "23505", constraint: email_unique_idx }
+    expect: { userError: /at the same moment/ }
+
+  - run: register
+    name: creates the account with a password and an API session
+    expect:
+      externalId: zekurio
+      state: { apiSession: "/^[0-9a-f]{64}$/", apiTokenKind: session }
+      info: { Account: zekurio, Sign in at: https://invidious.example.com/login }
+      secrets: 2
+
+  # --- everyday ------------------------------------------------------------
+  - run: status
+    expect:
+      info: { Sign-in: enabled, Subscriptions: 42, Playlists: 3, Watch history: 317, Sessions & tokens: 2 }
+
+  - run: action:reset_password
+    name: makes up a password
+    expect: { message: Password changed., secrets: 1 }
+
+  - run: action:reset_password
+    name: takes a password and does not repeat it
+    input: { password: correct horse battery, sign_out: true }
+    expect: { message: /Signed out 1 session/, secrets: 0 }
+
+  - run: action:reset_password
+    name: refuses a short password
+    input: { password: short }
+    expect: { userError: /at least 8 characters/ }
+
+  - run: action:reset_password
+    name: refuses a password Invidious cannot check
+    input: { password: ääääääääääääääääääääääääääääääääääää }
+    expect: { userError: /at most 55 bytes/ }
+
+  - run: action:rotate_token
+    expect:
+      message: The old API token was revoked.
+      state: { apiTokenKind: session }
+      secrets: 1
+
+  # --- renames -------------------------------------------------------------
+  - run: update
+    name: refuses a new name that is taken
+    user: { username: Ada }
+    fixtures:
+      db: { query: [{ match: "lower\\(email\\)", rows: [{ email: ada }] }] }
+    expect: { userError: '/renamed to "ada": an account with that name already exists/' }
+
+  - run: update
+    name: refuses a new name with playlists of a deleted account
+    fixtures:
+      db: { query: [{ match: FROM playlists, rows: [{ n: 1 }] }] }
+    expect: { userError: /earlier account named "ada"/ }
+
+  - run: update
+    name: renames the account
+    expect:
+      externalId: ada
+      info: { Account: ada }
+      state: { apiTokenKind: session }
+
+  # --- losing and regaining access -----------------------------------------
+  - run: suspend
+    expect:
+      info: { Sign-in: suspended }
+      state: { apiSession: null, apiTokenKind: null }
+
+  - run: status
+    name: sees that sign-in is off
+    fixtures:
+      db:
+        query:
+          - match: ^SELECT u.email
+            rows: [{ email: ada, locked: true, subscriptions: 42, watched: 317, playlists: 3, sessions: 0 }]
+    expect: { info: { Sign-in: /disabled/ } }
+
+  - run: resume
+    name: hands out new credentials
+    expect:
+      message: /active again/
+      state: { apiTokenKind: session }
+      secrets: 2
+
+  # --- the account is gone -------------------------------------------------
+  - run: action:reset_password
+    name: says so when the account was deleted in Invidious
+    fixtures:
+      db: { query: [{ match: "WHERE email = \\$1", rows: [] }] }
+    expect: { error: /no longer has this account/ }
+
+  - run: status
+    name: notices an account that is gone
+    fixtures:
+      db: { query: [{ match: ^SELECT u.email, rows: [] }] }
+    expect: { exists: false }
+
+  - run: status
+    name: and one that came back
+    fixtures:
+      db:
+        query:
+          - match: ^SELECT u.email
+            rows: [{ email: ada, locked: false, subscriptions: 0, watched: 0, playlists: 0, sessions: 0 }]
+
+  - delete

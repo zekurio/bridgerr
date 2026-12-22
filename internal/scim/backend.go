@@ -35,6 +35,9 @@ type User struct {
 	// Email is the primary (or first) email address.
 	Email  string
 	Active bool
+	// Drifted reports that the backend's record no longer is what these
+	// attributes say. Writing the same again then does change something.
+	Drifted bool
 	// Groups is read-only output: the groups the user is a direct member of.
 	Groups  []GroupRef
 	Created time.Time
@@ -73,6 +76,9 @@ type Backend interface {
 	// (PUT semantics; PATCH is applied by the HTTP layer on top of GetUser).
 	// ID and ExternalID of an existing user are immutable.
 	ReplaceUser(ctx context.Context, id string, u User) (User, error)
+	// DeactivateUser sets Active to false and leaves everything else alone,
+	// for a request whose other parts had to be refused.
+	DeactivateUser(ctx context.Context, id string) error
 	DeleteUser(ctx context.Context, id string) error
 
 	ListGroups(ctx context.Context) ([]Group, error)

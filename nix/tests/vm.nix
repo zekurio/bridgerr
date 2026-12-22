@@ -38,13 +38,14 @@ pkgs.testers.runNixOSTest {
     props = machine.succeed(
       "systemctl show bridgerr.service -p DynamicUser -p ProtectSystem -p NoNewPrivileges "
       "-p PrivateTmp -p RestrictAddressFamilies -p MemoryDenyWriteExecute -p StateDirectory "
-      "-p SupplementaryGroups -p ActiveState -p SubState"
+      "-p SupplementaryGroups -p ActiveState -p SubState -p MemoryMax"
     )
     print(props)
     for expected in [
       "DynamicUser=yes",
       "ProtectSystem=strict",
       "NoNewPrivileges=yes",
+      "MemoryMax=1073741824",
       "PrivateTmp=yes",
       "StateDirectory=bridgerr",
       "SupplementaryGroups=demoapp",
@@ -77,6 +78,14 @@ pkgs.testers.runNixOSTest {
       "http://127.0.0.1:8080/scim/v2/ServiceProviderConfig"
     )
     machine.fail("curl -fsS -H 'Authorization: Bearer wrong' http://127.0.0.1:8080/scim/v2/ServiceProviderConfig")
+
+    # A reload reads the scripts again without a restart.
+    machine.succeed("systemctl reload bridgerr.service")
+    machine.wait_until_succeeds(
+      "journalctl -u bridgerr.service --no-pager -o cat | grep -q 'reloading adapter scripts'", timeout=20
+    )
+    assert pid == machine.succeed("systemctl show -p MainPID --value bridgerr.service").strip()
+    machine.succeed("curl -fsS http://127.0.0.1:8080/healthz | grep -qx ok")
 
     # A broken config fails the start with a readable report.
     machine.succeed("systemctl stop bridgerr.service")

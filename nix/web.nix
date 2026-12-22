@@ -32,7 +32,7 @@ buildNpmPackage (finalAttrs: {
   npmDeps = fetchNpmDeps {
     name = "bridgerr-web-npm-deps";
     inherit (finalAttrs) src sourceRoot;
-    hash = "sha256-4S27xEPFhIYkB5l65jx/LVVKbpkPIpxs+pT1+m/aMr8=";
+    hash = "sha256-D/2nGJFigM7TV+JwWmoH7AveXyozDPzTE5seZQ/mvyc=";
   };
 
   # vite.config.ts writes to ../internal/webui/dist.

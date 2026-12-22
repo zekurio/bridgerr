@@ -72,7 +72,7 @@ func TestHookResultAndContext(t *testing.T) {
 				b64: /^[A-Za-z0-9_-]{22}$/.test(ctx.crypto.randomBase64Url(16)),
 				bytes: bytes instanceof Uint8Array && bytes.length === 8,
 				uuid: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ctx.crypto.randomUUID()),
-				event: ctx.event, prev: ctx.prevOptions, link: ctx.link.status, svc: ctx.service.id, setting: ctx.service.settings.domain,
+				event: ctx.event, prev: ctx.prevOptions, link: ctx.link.status, svc: ctx.service.id, setting: ctx.settings.domain, oldSetting: ctx.service.settings,
 				noStd: typeof std + typeof os + typeof globalThis.__bridgerr_host,
 			},
 		};
@@ -106,7 +106,7 @@ func TestHookResultAndContext(t *testing.T) {
 			t.Errorf("check %s = %v", k, c[k])
 		}
 	}
-	if c["hexLen"] != float64(32) || c["event"] != "register" || c["prev"] != nil || c["link"] != "unlinked" || c["svc"] != "svc" || c["setting"] != "example.com" {
+	if c["hexLen"] != float64(32) || c["event"] != "register" || c["prev"] != nil || c["link"] != "unlinked" || c["svc"] != "svc" || c["setting"] != "example.com" || c["oldSetting"] != nil {
 		t.Errorf("checks = %v", c)
 	}
 	if c["noStd"] != "undefinedundefinedundefined" {
@@ -145,8 +145,10 @@ func TestErrors(t *testing.T) {
 		{"recursion", `export function register() { const f = (n) => f(n + 1) + 1; return f(0); }`, KindCrash, ""},
 		{"syntax", `export function register( { `, KindLoad, ""},
 		{"toplevel", `nope(); export function register() {}`, KindLoad, "nope"},
-		{"fs", `import * as std from "qjs:std"; export function register() { return std.loadFile("/etc/passwd"); }`, KindCrash, "filesystem"},
-		{"import", `import x from "./other.js"; export function register() {}`, "", ""},
+		{"fs", `const name = "qjs:" + "std"; export async function register() { const std = await import(name); return std.loadFile("/etc/passwd"); }`, KindCrash, "filesystem"},
+		{"import", `import x from "./other.js"; export function register() {}`, KindLoad, `cannot import "./other.js"`},
+		{"import-std", `import * as std from "qjs:std"; export function register() {}`, KindLoad, `cannot import "qjs:std"`},
+		{"import-name", `import { nope } from "bridgerr"; export function register() {}`, KindLoad, "nope"},
 		{"missing", `export function update() {}`, KindThrow, "does not export register"},
 		{"string-throw", `export function register() { throw "nope"; }`, KindThrow, "non-Error"},
 	}
@@ -165,7 +167,7 @@ func TestErrors(t *testing.T) {
 			if tc.kind == KindUser && out.Err.UserMessage() != "Username is taken" {
 				t.Fatalf("user message = %q", out.Err.UserMessage())
 			}
-			if tc.kind == KindThrow && out.Err.UserMessage() != "The operation failed." {
+			if tc.kind == KindThrow && out.Err.UserMessage() != "That did not work. Try again, and ask an administrator if it keeps failing." {
 				t.Fatalf("non-user error leaked: %q", out.Err.UserMessage())
 			}
 		})
@@ -176,18 +178,22 @@ func TestErrors(t *testing.T) {
 	}
 }
 
-func TestEnvironmentIsolation(t *testing.T) {
+// QuickJS brings modules for files, processes and raw bytecode. A name that is
+// put together at run time must not find them either.
+func TestEngineModulesAreGone(t *testing.T) {
 	t.Setenv("BRIDGERR_TEST_SECRET", "hunter2")
-	out := exec(t, newRT(), HookRegister, `
-		import * as std from "qjs:std";
-		export function register() {
-			return { env: std.getenv("BRIDGERR_TEST_SECRET") ?? null, all: Object.keys(std.getenviron ? std.getenviron() : {}).length };
-		}`, nil)
-	if out.Err != nil {
-		t.Fatal(out.Err)
+	for _, name := range []string{"qjs:std", "qjs:os", "qjs:bjson", "./qjs:bjson", "std", "os", "bjson", `\0\0\0\0\0\0\0`} {
+		out := exec(t, newRT(), HookRegister, `
+			const name = "`+name+`" + "";
+			export async function register() { return { found: Object.keys(await import(name)) }; }`, nil)
+		if out.Err == nil || out.Err.Kind != KindCrash || out.Err.Message != filesystemMessage {
+			t.Errorf("import(%q): %s %v", name, out.Result, out.Err)
+		}
 	}
-	if string(out.Result) != `{"env":null,"all":0}` {
-		t.Fatalf("environment visible in sandbox: %s", out.Result)
+	// This one the library leaves behind. It exports nothing.
+	out := exec(t, newRT(), HookRegister, `export async function register() { return Object.keys(await import("<init_" + "global>")); }`, nil)
+	if out.Err == nil && string(out.Result) != "[]" {
+		t.Errorf("<init_global> exports %s", out.Result)
 	}
 }
 
@@ -276,12 +282,12 @@ func TestSQLiteConnectionAndTransactions(t *testing.T) {
 
 func TestConnectionScoping(t *testing.T) {
 	db := sqliteConn(t)
-	out := exec(t, newRT(), HookRegister, `export function register(ctx) { return { externalId: "x", conns: Object.keys(ctx.conn), other: typeof ctx.conn.other }; }`,
+	out := exec(t, newRT(), HookRegister, `export function register(ctx) { return { externalId: "x", conns: Object.keys(ctx.conn), other: "other" in ctx.conn }; }`,
 		func(inv *Invocation) { inv.Conns = map[string]connector.Connector{"db": db} })
 	if out.Err != nil {
 		t.Fatal(out.Err)
 	}
-	if string(out.Result) != `{"externalId":"x","conns":["db"],"other":"undefined"}` {
+	if string(out.Result) != `{"externalId":"x","conns":["db"],"other":false}` {
 		t.Fatalf("result = %s", out.Result)
 	}
 	// options() is pure: no ctx, no host capabilities.
@@ -392,7 +398,7 @@ func TestKeysAreUsableButNotReadable(t *testing.T) {
 		const seen = [];
 		for (const p of Object.getOwnPropertyNames(k)) seen.push(p + "=" + String(k[p]));
 		for (const p of Object.getOwnPropertyNames(Object.getPrototypeOf(k))) seen.push(p);
-		ctx.log.info("key is", k, String(k), JSON.stringify(ctx.keys));
+		ctx.log.info("key is", k, ctx.keys);
 		let forged = "accepted";
 		try { ctx.crypto.hmacSha256({ $key: "signing" }, "payload"); } catch (e) { forged = e.message; }
 		let other = "accepted";
@@ -405,7 +411,6 @@ func TestKeysAreUsableButNotReadable(t *testing.T) {
 				names: Object.keys(ctx.keys).join(","),
 				frozen: Object.isFrozen(ctx.keys) && Object.isFrozen(k),
 				seen: seen.join(" "),
-				text: String(k),
 				forged, other,
 			},
 		};
@@ -425,8 +430,8 @@ func TestKeysAreUsableButNotReadable(t *testing.T) {
 	if res.Info["sig"] != want || res.Info["plain"] != want {
 		t.Errorf("signature = %v / %v, want %s", res.Info["sig"], res.Info["plain"], want)
 	}
-	if res.Info["names"] != "signing" || res.Info["frozen"] != true || res.Info["text"] != "[key signing]" {
-		t.Errorf("handle: %v", res.Info)
+	if res.Info["names"] != "signing" || res.Info["frozen"] != true || len(out.Logs) != 1 || out.Logs[0].Msg != `key is "[key signing]" {"signing":"[key signing]"}` {
+		t.Errorf("handle: %v, log: %v", res.Info, out.Logs)
 	}
 	if res.Info["forged"] == "accepted" {
 		t.Error("a plain object was accepted as a key handle")

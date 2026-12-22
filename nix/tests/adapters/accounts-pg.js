@@ -1,21 +1,39 @@
 // Test adapter for a Postgres-backed app with an `accounts` table.
-export function options(user) {
-  return { username: user.username.toLowerCase(), email: user.email };
+import { AccountMissingError, defineAdapter } from "bridgerr";
+
+/** @param {{ rowsAffected: number }} result */
+function mustHit(result) {
+  if (result.rowsAffected === 0) throw new AccountMissingError();
 }
 
-export function register(ctx) {
-  ctx.conn.db.exec("INSERT INTO accounts (name, email) VALUES ($1, $2)", [ctx.options.username, ctx.options.email]);
-  return { externalId: ctx.options.username, info: { Username: ctx.options.username } };
-}
+export default defineAdapter({
+  requires: { connections: { db: "postgres" } },
 
-export function suspend(ctx) {
-  ctx.conn.db.exec("UPDATE accounts SET disabled = true WHERE name = $1", [ctx.link.externalId]);
-}
+  options(user) {
+    return { username: user.username.toLowerCase(), email: user.email };
+  },
 
-export function resume(ctx) {
-  ctx.conn.db.exec("UPDATE accounts SET disabled = false WHERE name = $1", [ctx.link.externalId]);
-}
+  find(ctx) {
+    const row = ctx.conn.db.queryOne`SELECT name, email FROM accounts WHERE name = ${ctx.options.username}`;
+    return row && { externalId: row.name, info: { Username: row.name, Email: row.email } };
+  },
 
-export function status(ctx) {
-  return { exists: !!ctx.conn.db.queryOne("SELECT name FROM accounts WHERE name = $1", [ctx.link.externalId]) };
-}
+  register(ctx) {
+    const { username, email } = ctx.options;
+    ctx.conn.db.exec`INSERT INTO accounts (name, email) VALUES (${username}, ${email})`;
+    return { externalId: username, info: { Username: username } };
+  },
+
+  suspend(ctx) {
+    mustHit(ctx.conn.db.exec`UPDATE accounts SET disabled = true WHERE name = ${ctx.link.externalId}`);
+  },
+
+  resume(ctx) {
+    mustHit(ctx.conn.db.exec`UPDATE accounts SET disabled = false WHERE name = ${ctx.link.externalId}`);
+  },
+
+  status(ctx) {
+    const row = ctx.conn.db.queryOne`SELECT name FROM accounts WHERE name = ${ctx.link.externalId}`;
+    return row ? { exists: true, info: { Username: row.name } } : { exists: false };
+  },
+});

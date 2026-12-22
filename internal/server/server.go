@@ -8,9 +8,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"os/signal"
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -35,7 +39,10 @@ const (
 	// sweepInterval is how often every user is reconciled regardless of
 	// triggers. It retries failed steps and applies YAML policy changes.
 	sweepInterval = time.Hour
-	batchTimeout  = 15 * time.Minute
+	// firstSweep is shortly after start, so that a restart applies YAML
+	// changes without delaying the listener.
+	firstSweep   = 2 * time.Second
+	batchTimeout = 15 * time.Minute
 )
 
 // Options tune a Server; the zero value is what `bridgerr serve` uses.
@@ -44,8 +51,10 @@ type Options struct {
 	Log     *slog.Logger
 	// Conns replaces the connections from the configuration (tests).
 	Conns *connector.Registry
-	// SCIMQuiet overrides the debounce window (tests).
-	SCIMQuiet time.Duration
+	// SCIMQuiet overrides the debounce window, BatchTimeout how long a batch
+	// may take before it starts over with the rest (tests).
+	SCIMQuiet    time.Duration
+	BatchTimeout time.Duration
 }
 
 // Server is a running bridgerr instance.
@@ -61,6 +70,9 @@ type Server struct {
 	log     *slog.Logger
 	version string
 	handler http.Handler
+
+	// nextSweep is nil while a sweep runs and before the server listens.
+	nextSweep atomic.Pointer[time.Time]
 
 	bg     sync.WaitGroup
 	cancel context.CancelFunc
@@ -101,18 +113,33 @@ func New(cfg *config.Config, opts Options) (*Server, error) {
 		Config: cfg, Store: st, Engine: eng, Conns: conns,
 		log: log, version: version, ctx: ctx, cancel: cancel,
 	}
-	s.Auth = auth.New(cfg, st, eng, log)
+	if s.Auth, err = auth.New(cfg, st, eng, log); err != nil {
+		s.Close()
+		return nil, err
+	}
 
 	quiet := opts.SCIMQuiet
 	if quiet <= 0 {
 		quiet = scimQuiet
 	}
+	batch := opts.BatchTimeout
+	if batch <= 0 {
+		batch = batchTimeout
+	}
 	s.Queue = directory.NewQueue(quiet, max(scimMax, quiet), func(subs []string) {
-		bctx, done := context.WithTimeout(context.Background(), batchTimeout)
+		bctx, done := context.WithTimeout(context.Background(), batch)
 		defer done()
 		log.Info("reconciling after SCIM push", "users", len(subs))
-		eng.ReconcileUsers(bctx, engine.SCIM, subs, engine.Mode{})
+		if left := eng.ReconcileUsers(bctx, engine.SCIM, subs, engine.Mode{}); len(left) > 0 {
+			log.Warn("reconciling after SCIM push takes long; going on with the rest", "users", len(left))
+			s.Queue.Add(left...)
+		}
 	})
+
+	if err := eng.RecoverInterrupted(ctx); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("recover interrupted registrations: %w", err)
+	}
 
 	// The configured group source may have changed since the last run.
 	if changed, err := st.RecomputeAllGroups(ctx); err != nil {
@@ -154,7 +181,7 @@ func (s *Server) routes() (http.Handler, error) {
 
 	a := &api.API{
 		Config: s.Config, Store: s.Store, Engine: s.Engine, Conns: s.Conns,
-		Auth: s.Auth, Version: s.version, Log: s.log,
+		Auth: s.Auth, Version: s.version, Log: s.log, NextSweep: s.nextSweep.Load,
 	}
 	r.Mount("/api/v1", a.Handler())
 	jsonNotFound := func(w http.ResponseWriter, r *http.Request) {
@@ -173,9 +200,11 @@ func (s *Server) routes() (http.Handler, error) {
 		}
 		backend := directory.New(s.Store, s.Engine, s.Queue, s.log)
 		h, err := scim.NewHandler(backend, scim.Options{
-			Token:   token,
-			BaseURL: s.Config.Server.BaseURL + "/scim/v2",
-			Logger:  s.log,
+			Token:     token,
+			BaseURL:   s.Config.Server.BaseURL + "/scim/v2",
+			Logger:    s.log,
+			OnRefusal: backend.Refused,
+			Now:       s.Store.Now,
 		})
 		if err != nil {
 			return nil, err
@@ -260,7 +289,7 @@ func (s *Server) Sweep(ctx context.Context) {
 	if err := s.Store.PruneSessions(ctx); err != nil {
 		s.log.Warn("cannot prune sessions", "error", err)
 	}
-	if n, err := s.Store.PruneAudit(ctx, time.Now().Add(-s.Config.Database.AuditRetention.Std())); err != nil {
+	if n, err := s.Store.PruneAudit(ctx, s.Store.Now().Add(-s.Config.Database.AuditRetention.Std())); err != nil {
 		s.log.Warn("cannot prune audit log", "error", err)
 	} else if n > 0 {
 		s.log.Info("audit log pruned", "entries", n)
@@ -270,33 +299,86 @@ func (s *Server) Sweep(ctx context.Context) {
 
 func (s *Server) background() {
 	defer s.bg.Done()
-	// Shortly after start, so that a restart applies YAML changes without
-	// delaying the listener.
-	timer := time.NewTimer(2 * time.Second)
+	timer := time.NewTimer(0)
 	defer timer.Stop()
+	schedule := func(d time.Duration) {
+		at := time.Now().Add(d)
+		s.nextSweep.Store(&at)
+		timer.Reset(d)
+	}
+	schedule(firstSweep)
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-timer.C:
+			s.nextSweep.Store(nil)
 			ctx, cancel := context.WithTimeout(s.ctx, batchTimeout)
 			s.Sweep(ctx)
 			cancel()
-			timer.Reset(sweepInterval)
+			schedule(sweepInterval)
 		}
 	}
 }
 
-// Run listens and serves until ctx is cancelled, then shuts down cleanly.
+// Run listens on the configured address and serves until ctx is cancelled,
+// then shuts down cleanly. SIGHUP reloads the adapter scripts.
 func (s *Server) Run(ctx context.Context) error {
+	// Before listening: SIGHUP ends a process that does not handle it.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
 	ln, err := net.Listen("tcp", s.Config.Server.Listen)
 	if err != nil {
+		s.Close()
 		return fmt.Errorf("listen on %s: %w", s.Config.Server.Listen, err)
 	}
+	// From here on the database holds real people, whoever created it.
+	if err := s.Store.EndPlayground(context.WithoutCancel(ctx)); err != nil {
+		ln.Close()
+		s.Close()
+		return err
+	}
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-hup:
+				s.log.Info("SIGHUP: reloading adapter scripts")
+				s.ReloadScripts(s.ctx)
+			}
+		}
+	}()
+	return s.Serve(ctx, ln, s.handler)
+}
+
+// ReloadScripts reads every adapter script again. A service whose new script
+// does not load keeps running the old one.
+func (s *Server) ReloadScripts(ctx context.Context) {
+	for _, svc := range s.Engine.Services() {
+		id := svc.Cfg.ID
+		switch changed, err := s.Engine.Reload(ctx, engine.System, id); {
+		case err != nil:
+			s.log.Error("script not reloaded", "service", id, "script", svc.Cfg.ScriptPath, "error", err)
+		case changed:
+			s.log.Info("script reloaded", "service", id, "script", svc.Cfg.ScriptPath)
+		}
+	}
+}
+
+// Serve is Run for a listener and handler the caller provides. It owns ln
+// and closes the server when it returns.
+func (s *Server) Serve(ctx context.Context, ln net.Listener, h http.Handler) error {
 	srv := &http.Server{
-		Handler:           s.handler,
+		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
+		// The largest honest request has a return_to and its sealed copy in a
+		// cookie next to the cookies of neighbouring apps.
+		MaxHeaderBytes: 64 << 10,
 		// Operations wait for adapter hooks, which have their own limits.
 		WriteTimeout: 5 * time.Minute,
 		IdleTimeout:  2 * time.Minute,
@@ -324,7 +406,7 @@ func (s *Server) Run(ctx context.Context) error {
 	s.log.Info("shutting down")
 	sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	err = srv.Shutdown(sctx)
+	err := srv.Shutdown(sctx)
 	s.Close()
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
@@ -334,12 +416,15 @@ func (s *Server) Run(ctx context.Context) error {
 
 // Close stops background work and releases storage and connections.
 func (s *Server) Close() {
+	s.cancel() // the sweep gives way to the queue
 	if s.Queue != nil {
 		// Changes the IdP already pushed must not be lost with the process.
 		s.Queue.Stop()
 	}
-	s.cancel()
 	s.bg.Wait()
+	if s.Engine != nil {
+		s.Engine.Wait()
+	}
 	if s.Conns != nil {
 		s.Conns.Close()
 	}

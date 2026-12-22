@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,7 @@ services:
     access: { groups: [media] }
     provision: auto
     on_revoke: delete
+    delete_after: 0
     timeout: 20s
     settings: { domain: yt.example.com }
   plain:
@@ -78,6 +80,8 @@ func TestLoadAppliesDefaultsAndResolvesPaths(t *testing.T) {
 	write(t, dir, "scripts/plain.js", "export function register() {}")
 	absScript := write(t, dir, "elsewhere/wiki-adapter.js", "export function register() {}")
 	write(t, dir, "services.d/wiki.yaml", "name: Wiki\nscript: "+absScript+"\non_revoke: ignore\n")
+	write(t, dir, "services.d/zine.yaml", "script: "+absScript+"\non_revoke: delete\n")
+	write(t, dir, "services.d/zoo.yaml", "script: "+absScript+"\non_revoke: delete\ndelete_after: 30d\n")
 	write(t, dir, "services.d/README.md", "not a service")
 	write(t, dir, "data/app.db", "")
 	creds := filepath.Join(dir, "creds")
@@ -134,7 +138,7 @@ func TestLoadAppliesDefaultsAndResolvesPaths(t *testing.T) {
 	for _, s := range cfg.Services {
 		ids = append(ids, s.ID)
 	}
-	if strings.Join(ids, ",") != "invidious,plain,wiki" {
+	if strings.Join(ids, ",") != "invidious,plain,wiki,zine,zoo" {
 		t.Fatalf("service order: %v", ids)
 	}
 	inv := cfg.Services.Get("invidious")
@@ -152,6 +156,13 @@ func TestLoadAppliesDefaultsAndResolvesPaths(t *testing.T) {
 	wiki := cfg.Services.Get("wiki")
 	if wiki.ScriptPath != absScript || wiki.Source != filepath.Join(dir, "services.d/wiki.yaml") || wiki.OnRevoke != OnRevokeIgnore {
 		t.Errorf("wiki: %+v", wiki)
+	}
+	for id, want := range map[string]time.Duration{
+		"invidious": 0, "plain": 0, "wiki": 0, "zine": 7 * 24 * time.Hour, "zoo": 30 * 24 * time.Hour,
+	} {
+		if got := cfg.Services.Get(id).DeleteDelay(); got != want {
+			t.Errorf("%s: accounts are deleted after %v, want %v", id, got, want)
+		}
 	}
 
 	// Access policy.
@@ -212,6 +223,11 @@ services:
     connections: { "1x": db, y: ghost }
     provision: sometimes
     on_revoke: explode
+    delete_after: 7d
+  hasty:
+    script: nope.js
+    on_revoke: delete
+    delete_after: -1h
 `)
 	cfg, err := Load(path)
 	if err != nil {
@@ -226,11 +242,17 @@ services:
 		"server.base_url", "oidc.issuer", "oidc.client_id", "oidc.client_secret", "oidc.scopes", "scim.token",
 		"groups_source", "connections.db.dsn", "connections.web.base_url", "connections.odd",
 		"services.Bad_ID", "services.Bad_ID.script", "services.Bad_ID.connections", "unknown connection \"ghost\"",
-		"services.Bad_ID.provision", "services.Bad_ID.on_revoke",
+		"services.Bad_ID.provision", "services.Bad_ID.on_revoke", "services.hasty.delete_after",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no finding about %s in:\n%s", want, text)
 		}
+	}
+	// Whoever sets on_revoke: suspend in a hurry may leave delete_after in place.
+	if !slices.ContainsFunc(problems, func(p Problem) bool {
+		return p.Path == "services.Bad_ID.delete_after" && p.Level == "warning"
+	}) {
+		t.Errorf("no warning about a delete_after without effect in %v", problems)
 	}
 	// A secret's value never shows up in a finding.
 	if strings.Contains(text, "user:pw") {

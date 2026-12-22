@@ -1,71 +1,89 @@
 # bridgerr
 
-bridgerr is a self-hosted OIDC account portal and SCIM 2.0 provisioning bridge for apps that support neither. Users sign in to a small portal through your identity provider and create, sync, or delete their own accounts in those apps. When the identity provider pushes user or group changes over SCIM, bridgerr keeps the app accounts in line with them.
+bridgerr gives the people on your server one place to get and manage their accounts in apps that support neither OIDC nor SCIM. They sign in through your identity provider, see their apps, and set up, update or delete their account in each one. When the identity provider pushes a change over SCIM, or somebody leaves a group, bridgerr updates or suspends the accounts by itself.
 
-App behavior lives in one JavaScript file per app. Each hook runs in a fresh QuickJS WebAssembly sandbox and can only call the database or HTTP connections bound to that service in YAML. The script never sees a DSN, API token, or signing key.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/portal-dark.png">
+  <img src="docs/images/portal.png" alt="The portal: eight apps as tiles, and beside them the chosen app with a button to open it, change the password or edit the profile">
+</picture>
 
-Everything ships as one static Go binary with the Solid web UI embedded and one SQLite database file.
+You write one small JavaScript file per app that says how its accounts work. The rest is one static binary with the web UI inside and one SQLite file.
 
-## What v1 leaves out
-
-- No maintained adapter catalog. `examples/` holds reference recipes that nobody maintains, starting with [Invidious](examples/invidious/README.md).
-- No reverse-proxy SSO cookie minting. bridgerr sits on its own hostname and hands out app credentials; users still sign in to the app itself.
-- No browser editor for configs or scripts. Configuration and adapters are declarative files, and the admin panel shows state and runs operations.
-
-## Quick start
-
-### Build
-
-With Nix:
+## Try it
 
 ```sh
-nix build .#bridgerr          # writes ./result/bin/bridgerr with the UI embedded
-nix develop                   # Go, Node.js, sqlite3, psql, jq, yq
+nix run github:zekurio/bridgerr -- dev
 ```
 
-Without Nix:
+or, from a checkout with Go and Node.js, `cd web && npm ci && npm run build && cd .. && go run ./cmd/bridgerr dev`.
+
+This starts a made-up household on <http://127.0.0.1:8787>, with apps, people and accounts in every state. Sign in as anybody. It needs no identity provider and leaves nothing behind.
+
+## Connect an app
 
 ```sh
-cd web && npm ci && npm run build && cd ..   # builds into internal/webui/dist
-CGO_ENABLED=0 go build ./cmd/bridgerr
+bridgerr new notes --connection sqlite      # or postgres, or http
+bridgerr test scripts/notes.test.yaml       # runs every hook against a stand-in for the app
+bridgerr dev --config config.yaml --mock    # click through it in the portal
+bridgerr validate --config config.yaml      # says what bridgerr serve still needs
 ```
 
-A binary compiled without the web step still starts and serves `/api/v1`, `/auth`, and `/scim/v2`. Visiting the portal shows a short notice that the UI was not built.
+`bridgerr new` writes an adapter that already works for an app with a plain `users` table, a test, and types for your editor, and a `config.yaml` if there is none. You change the adapter until it fits the app. It looks like this:
 
-### Run
+<!-- test: readme -->
+```js
+import { AccountMissingError, defineAdapter, UserError } from "bridgerr";
 
-```sh
-bridgerr validate --config config.yaml
-bridgerr serve    --config config.yaml
-```
-
-`--config` defaults to `$BRIDGERR_CONFIG`, then `/etc/bridgerr/config.yaml`. Put bridgerr behind a TLS reverse proxy on its own hostname (`server.base_url` cannot include a path).
-
-In your identity provider:
-
-1. Create an OIDC client (Authorization Code with PKCE) with redirect URI `<base_url>/auth/callback`.
-2. Point SCIM 2.0 provisioning at `<base_url>/scim/v2` with the bearer token from `scim.token`.
-
-For NixOS deployments, use the flake module documented in [docs/nixos.md](docs/nixos.md).
-
-### Binary cache
-
-CI publishes signed Nix builds for `x86_64-linux` and `aarch64-linux`. Add this to your Nix configuration to pull prebuilt binaries:
-
-```nix
-nix.settings = {
-  extra-substituters = [ "https://cache.zekurio.me/zekurio" ];
-  extra-trusted-public-keys = [ "zekurio:G+JTWo2guoIkJkulhc/yIuW5iP2HSihgqxYWofoTISg=" ];
+/** @param {{ rowsAffected: number }} result  0 means that somebody deleted the account in the app. */
+const mustHit = (result) => {
+  if (result.rowsAffected === 0) throw new AccountMissingError();
 };
+
+export default defineAdapter({
+  requires: { connections: { db: "postgres" } },
+
+  // What the app should know about a person. A change here runs update().
+  options(user) {
+    return { username: user.username.toLowerCase(), email: user.email };
+  },
+
+  register(ctx) {
+    const { db } = ctx.conn;
+    const { username, email } = ctx.options;
+    if (db.queryOne`SELECT 1 FROM users WHERE name = ${username}`) {
+      throw new UserError("That username is taken. Ask an administrator to connect the account to you.");
+    }
+    const password = ctx.crypto.randomPassword();
+    const [account] = db.query`
+      INSERT INTO users (name, email, password)
+      VALUES (${username}, ${email}, ${ctx.crypto.bcryptHash(password)})
+      RETURNING id`;
+    return {
+      externalId: account.id,
+      info: { Username: username },
+      secrets: [{ label: "Password", value: password }], // shown once, never stored
+    };
+  },
+
+  update(ctx) {
+    const { username, email } = ctx.options;
+    mustHit(ctx.conn.db.exec`UPDATE users SET name = ${username}, email = ${email} WHERE id = ${ctx.link.externalId}`);
+    return { info: { Username: username } };
+  },
+
+  suspend(ctx) {
+    mustHit(ctx.conn.db.exec`UPDATE users SET disabled = true WHERE id = ${ctx.link.externalId}`);
+  },
+
+  resume(ctx) {
+    mustHit(ctx.conn.db.exec`UPDATE users SET disabled = false WHERE id = ${ctx.link.externalId}`);
+  },
+});
 ```
 
-Keep this flake's own `nixpkgs` pin for cache hits.
+Values in the SQL templates become bound parameters. Every hook runs in a fresh QuickJS sandbox, compiled to WebAssembly, and reaches only the connections you name for that service. A script never sees the credentials of a connection. For apps without API keys, bridgerr can [log in](docs/configuration.md#apps-with-a-login-route) and keep the session itself.
 
-## How YAML and JS split the work
-
-YAML owns deployment policy, access groups, and secret references. JavaScript owns how the app creates, updates, suspends, and deletes accounts, plus any custom buttons shown in the portal.
-
-`config.yaml`:
+Who may use the app, and what happens when they no longer may, is configuration:
 
 ```yaml
 server:
@@ -85,76 +103,81 @@ scim:
 admin_groups: [admins]
 
 connections:
-  app_db:
+  notes_db:
     type: postgres
-    dsn: { credential: app-db-dsn }
+    dsn: { credential: notes-db-dsn }
 
 services:
-  myapp:
-    name: My App
-    url: https://app.example.com
-    script: myapp.js
-    connections: { db: app_db }
-    access: { groups: [app-users] }
-    provision: manual
-    on_revoke: suspend
+  notes:
+    name: Notes
+    url: https://notes.example.com
+    script: notes.js
+    connections: { db: notes_db }
+    access: { groups: [family] }
+    provision: manual     # people set up their own account; auto does it for them
+    on_revoke: suspend    # or delete (after delete_after: 7d), or ignore
 ```
 
-`scripts/myapp.js`:
+## Run it
 
-```js
-export function options(user) {
-  return { username: user.username.toLowerCase(), email: user.email };
-}
-
-export function register(ctx) {
-  const password = ctx.crypto.randomPassword({ length: 24 });
-  const existing = ctx.conn.db.queryOne(
-    "SELECT 1 FROM users WHERE name = $1",
-    [ctx.options.username],
-  );
-  if (existing) {
-    throw new UserError("That username already exists. Ask an admin to adopt it.");
-  }
-  ctx.conn.db.exec(
-    "INSERT INTO users (name, email, password) VALUES ($1, $2, $3)",
-    [ctx.options.username, ctx.options.email, ctx.crypto.bcryptHash(password, 10)],
-  );
-  return {
-    externalId: ctx.options.username,
-    info: { Username: ctx.options.username },
-    secrets: [{ label: "Password", value: password }],
-  };
-}
+```sh
+bridgerr serve --config config.yaml
 ```
 
-Run `bridgerr sdk > adapter.d.ts` to print the TypeScript definitions matching your binary.
+`--config` defaults to `$BRIDGERR_CONFIG`, then `/etc/bridgerr/config.yaml`. Put bridgerr behind a TLS reverse proxy on a hostname of its own. `server.base_url` cannot have a path.
 
-## CLI
+In your identity provider:
 
-| Command | Purpose |
-| --- | --- |
-| `bridgerr serve` | Start the portal, JSON API, OIDC routes, SCIM receiver, and background sweeps |
-| `bridgerr validate` | Check YAML, secret sources, connection bindings, and adapter exports (`--connections`, `--skip-secrets`, `--json`) |
-| `bridgerr test` | Run one hook in the QuickJS sandbox against mock fixtures or live dev connections |
-| `bridgerr sdk` | Print `adapter.d.ts` for this binary version |
-| `bridgerr version` | Print the binary version |
+1. Create an OIDC client (authorization code with PKCE) with the redirect URI `<base_url>/auth/callback`.
+2. Point SCIM 2.0 provisioning at `<base_url>/scim/v2`, with the token from `scim.token`. Without SCIM, changes arrive when people sign in.
+
+On NixOS, use the module from this flake: [docs/nixos.md](docs/nixos.md).
+
+### Build
+
+```sh
+nix build .#bridgerr          # ./result/bin/bridgerr, with the web UI
+nix develop                   # Go, Node.js, sqlite3, psql, jq, yq
+```
+
+Without Nix, build the web UI first, because Go embeds it:
+
+```sh
+cd web && npm ci && npm run build && cd ..
+CGO_ENABLED=0 go build ./cmd/bridgerr
+```
+
+CI publishes signed builds for `x86_64-linux` and `aarch64-linux`. Keep this flake's own `nixpkgs` pin to get them from the cache:
+
+```nix
+nix.settings = {
+  extra-substituters = [ "https://cache.zekurio.me/zekurio" ];
+  extra-trusted-public-keys = [ "zekurio:G+JTWo2guoIkJkulhc/yIuW5iP2HSihgqxYWofoTISg=" ];
+};
+```
 
 ## Documentation
 
-- [Configuration](docs/configuration.md), covering `config.yaml`, `services.d` drop-ins, secrets, connections, and service policy
-- [Writing adapters](docs/adapters.md), covering `ctx`, lifecycle hooks, custom actions, signing keys, and one-time secrets
-- [Reconciliation and operations](docs/reconciliation.md), covering link states, retry backoff, manual adopt, and the portal/admin UI
-- [SCIM 2.0 and groups](docs/scim-and-groups.md), covering the `/scim/v2` receiver, push debouncing, `groups_source`, and Pocket ID sync behavior
-- [Validating and testing](docs/testing.md), covering `bridgerr validate`, `bridgerr test`, and mock fixtures
-- [Security model](docs/security.md), covering the QuickJS WASM sandbox, connection scoping, opaque keys, sessions, and audit redaction
-- [Nix and NixOS](docs/nixos.md), covering flake outputs, `services.bridgerr`, systemd credentials, and unit hardening
-- [HTTP API](docs/api.md), covering the JSON contract between the Go server and the web UI
-- [Invidious example](examples/invidious/README.md), a full PostgreSQL adapter with least-privilege SQL grants and Pocket ID setup notes
+For adapter authors:
 
-## Known limits
+- [Writing and testing an adapter](docs/testing.md): from `bridgerr new` to a tested adapter
+- [Adapter reference](docs/adapters.md): every hook, everything `ctx` can do, custom buttons, one-time secrets
+- Three adapters to copy: [Navidrome](examples/navidrome/README.md) over HTTP, [Calibre-Web](examples/calibre-web/README.md) on SQLite and [Invidious](examples/invidious/README.md) on PostgreSQL
 
-- Single identity provider per instance.
-- Sessions and pending one-time secrets live on one node. Run a single instance.
-- `ctx.crypto` provides bcrypt, argon2id, SHA-256, and HMAC-SHA-256. Apps requiring another password hash need an HTTP API or a shared hash format.
-- Login was tested against a stand-in OIDC provider, and SCIM was verified by replaying Pocket ID's sync client from its source code. It has not yet run behind a live Pocket ID deployment.
+For whoever runs it:
+
+- [Configuration](docs/configuration.md)
+- [NixOS](docs/nixos.md)
+- [SCIM and groups](docs/scim-and-groups.md)
+- [How accounts are kept in line](docs/reconciliation.md): states, retries, suspending, connecting accounts that already exist
+- [Security model](docs/security.md)
+
+For work on bridgerr itself: [HTTP API](docs/api.md) and [how the web UI looks and talks](web/DESIGN.md).
+
+## What it doesn't do
+
+- **No catalogue of adapters.** `examples/` has recipes to copy, not maintained integrations.
+- **No single sign-on into the apps.** bridgerr hands out accounts. People still sign in to the app itself.
+- **No editing in the browser.** Configuration and scripts are files. The administration shows state and runs operations.
+- **One identity provider and one instance.** Sessions and waiting one-time secrets live on one node.
+- **Not yet proven in production.** Sign-in was tested against a stand-in provider, and SCIM by replaying Pocket ID's sync client from its source code. Neither has run against a live Pocket ID.

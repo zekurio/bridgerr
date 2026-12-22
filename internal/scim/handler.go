@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -35,6 +36,10 @@ type Options struct {
 	// prefix, honoring X-Forwarded-Proto and X-Forwarded-Host).
 	BaseURL string
 	Logger  *slog.Logger // nil → slog.Default()
+	// OnRefusal is called for user and group writes that were refused, for
+	// the same refusal once a day. It does not see requests without a token.
+	OnRefusal func(context.Context, Refusal)
+	Now       func() time.Time // nil → time.Now
 }
 
 type handler struct {
@@ -42,6 +47,9 @@ type handler struct {
 	tokenHash [sha256.Size]byte
 	baseURL   string
 	log       *slog.Logger
+	onRefusal func(context.Context, Refusal)
+	refusals  refusals
+	now       func() time.Time
 	// writeMu serializes read-modify-write requests (PUT, PATCH, DELETE),
 	// so concurrent PATCHes of the same group cannot lose memberships.
 	writeMu sync.Mutex
@@ -68,11 +76,17 @@ func NewHandler(b Backend, opts Options) (http.Handler, error) {
 	if log == nil {
 		log = slog.Default()
 	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
 	return &handler{
 		backend:   b,
 		tokenHash: sha256.Sum256([]byte(opts.Token)),
 		baseURL:   base,
 		log:       log,
+		onRefusal: opts.OnRefusal,
+		now:       now,
 	}, nil
 }
 
@@ -156,7 +170,7 @@ func (h *handler) route(w http.ResponseWriter, r *http.Request, segs []string) {
 			case http.MethodGet:
 				h.serveList(w, r, kind)
 			case http.MethodPost:
-				h.serveCreate(w, r, kind)
+				h.servePush(w, r, kind, "create", "")
 			default:
 				h.methodNotAllowed(w, http.MethodGet, http.MethodPost)
 			}
@@ -169,12 +183,10 @@ func (h *handler) route(w http.ResponseWriter, r *http.Request, segs []string) {
 			switch r.Method {
 			case http.MethodGet:
 				h.serveGet(w, r, kind, id)
-			case http.MethodPut:
-				h.serveReplace(w, r, kind, id)
-			case http.MethodPatch:
-				h.servePatch(w, r, kind, id)
+			case http.MethodPut, http.MethodPatch:
+				h.servePush(w, r, kind, "update", id)
 			case http.MethodDelete:
-				h.serveDelete(w, r, kind, id)
+				h.servePush(w, r, kind, "delete", id)
 			default:
 				h.methodNotAllowed(w, http.MethodGet, http.MethodPut, http.MethodPatch, http.MethodDelete)
 			}
@@ -262,11 +274,14 @@ func (h *handler) writeError(w http.ResponseWriter, e *httpError) {
 
 // fail writes err, which is an *httpError or a backend error.
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
-	var he *httpError
-	if !errors.As(err, &he) {
-		he = h.backendError(r.Context(), err)
+	h.writeError(w, h.asHTTPError(r.Context(), err))
+}
+
+func (h *handler) asHTTPError(ctx context.Context, err error) *httpError {
+	if he := (*httpError)(nil); errors.As(err, &he) {
+		return he
 	}
-	h.writeError(w, he)
+	return h.backendError(ctx, err)
 }
 
 // backendError maps the Backend's sentinel errors to SCIM errors. Anything
@@ -480,22 +495,44 @@ func (h *handler) serveGet(w http.ResponseWriter, r *http.Request, kind, id stri
 	h.writeResource(w, http.StatusOK, project(res, q.attributes, q.excluded))
 }
 
-func (h *handler) serveCreate(w http.ResponseWriter, r *http.Request, kind string) {
-	body, err := h.readBody(w, r)
+// servePush serves the requests that write.
+func (h *handler) servePush(w http.ResponseWriter, r *http.Request, kind, action, id string) {
+	p := &push{Refusal: Refusal{Kind: "group", Action: action, ID: id}}
+	if kind == kindUsers {
+		p.Kind = "user"
+	}
+	var err error
+	switch r.Method {
+	case http.MethodPost:
+		err = h.serveCreate(w, r, kind, p)
+	case http.MethodPut:
+		err = h.serveReplace(w, r, kind, id, p)
+	case http.MethodPatch:
+		err = h.servePatch(w, r, kind, id, p)
+	default:
+		err = h.serveDelete(w, r, kind, id)
+	}
 	if err != nil {
-		h.fail(w, r, err)
+		h.refuse(w, r, p, err)
 		return
 	}
+	h.refusals.forget(p.Kind, p.ID)
+}
+
+func (h *handler) serveCreate(w http.ResponseWriter, r *http.Request, kind string, p *push) error {
+	body, err := h.readBody(w, r)
+	if err != nil {
+		return err
+	}
+	p.read(body)
 	ctx, base := r.Context(), h.base(r)
 	if kind == kindUsers {
 		in, err := decodeUser(body)
 		if err != nil {
-			h.fail(w, r, err)
-			return
+			return err
 		}
 		if in.UserName == "" {
-			h.fail(w, r, badRequest(scimTypeInvalidValue, "userName is required"))
-			return
+			return badRequest(scimTypeInvalidValue, "userName is required")
 		}
 		u := in.User
 		u.ID, u.Groups = "", nil // assigned by the backend / read-only
@@ -504,29 +541,26 @@ func (h *handler) serveCreate(w http.ResponseWriter, r *http.Request, kind strin
 		}
 		created, err := h.backend.CreateUser(ctx, u)
 		if err != nil {
-			h.fail(w, r, err)
-			return
+			return err
 		}
 		h.writeResource(w, http.StatusCreated, renderUser(created, base))
-		return
+		return nil
 	}
 	in, err := decodeGroup(body)
 	if err != nil {
-		h.fail(w, r, err)
-		return
+		return err
 	}
 	if in.DisplayName == "" {
-		h.fail(w, r, badRequest(scimTypeInvalidValue, "displayName is required"))
-		return
+		return badRequest(scimTypeInvalidValue, "displayName is required")
 	}
 	g := in.Group
 	g.ID = ""
 	created, err := h.backend.CreateGroup(ctx, g)
 	if err != nil {
-		h.fail(w, r, err)
-		return
+		return err
 	}
 	h.writeResource(w, http.StatusCreated, h.renderGroupOne(ctx, created, base))
+	return nil
 }
 
 // mutabilityError turns ErrInvalid into a "mutability" error when the
@@ -538,12 +572,12 @@ func mutabilityError(err error, changedID bool) error {
 	return err
 }
 
-func (h *handler) serveReplace(w http.ResponseWriter, r *http.Request, kind, id string) {
+func (h *handler) serveReplace(w http.ResponseWriter, r *http.Request, kind, id string, p *push) error {
 	body, err := h.readBody(w, r)
 	if err != nil {
-		h.fail(w, r, err)
-		return
+		return err
 	}
+	p.read(body)
 	ctx, base := r.Context(), h.base(r)
 	h.writeMu.Lock()
 	defer h.writeMu.Unlock()
@@ -551,21 +585,17 @@ func (h *handler) serveReplace(w http.ResponseWriter, r *http.Request, kind, id 
 	if kind == kindUsers {
 		cur, err := h.backend.GetUser(ctx, id)
 		if err != nil {
-			h.fail(w, r, err)
-			return
+			return err
 		}
 		if err := checkIfMatch(r, userVersion(cur)); err != nil {
-			h.fail(w, r, err)
-			return
+			return err
 		}
 		in, err := decodeUser(body)
 		if err != nil {
-			h.fail(w, r, err)
-			return
+			return err
 		}
 		if in.UserName == "" {
-			h.fail(w, r, badRequest(scimTypeInvalidValue, "userName is required"))
-			return
+			return badRequest(scimTypeInvalidValue, "userName is required")
 		}
 		u := in.User
 		u.Groups = nil
@@ -581,30 +611,25 @@ func (h *handler) serveReplace(w http.ResponseWriter, r *http.Request, kind, id 
 		changed := u.ID != id || u.ExternalID != cur.ExternalID
 		updated, err := h.backend.ReplaceUser(ctx, id, u)
 		if err != nil {
-			h.fail(w, r, mutabilityError(err, changed))
-			return
+			return mutabilityError(err, changed)
 		}
 		h.writeResource(w, http.StatusOK, renderUser(updated, base))
-		return
+		return nil
 	}
 
 	cur, err := h.backend.GetGroup(ctx, id)
 	if err != nil {
-		h.fail(w, r, err)
-		return
+		return err
 	}
 	if err := checkIfMatch(r, groupVersion(cur)); err != nil {
-		h.fail(w, r, err)
-		return
+		return err
 	}
 	in, err := decodeGroup(body)
 	if err != nil {
-		h.fail(w, r, err)
-		return
+		return err
 	}
 	if in.DisplayName == "" {
-		h.fail(w, r, badRequest(scimTypeInvalidValue, "displayName is required"))
-		return
+		return badRequest(scimTypeInvalidValue, "displayName is required")
 	}
 	g := in.Group
 	if !in.hasID {
@@ -615,22 +640,21 @@ func (h *handler) serveReplace(w http.ResponseWriter, r *http.Request, kind, id 
 	}
 	updated, err := h.backend.ReplaceGroup(ctx, id, g)
 	if err != nil {
-		h.fail(w, r, mutabilityError(err, g.ID != id))
-		return
+		return mutabilityError(err, g.ID != id)
 	}
 	h.writeResource(w, http.StatusOK, h.renderGroupOne(ctx, updated, base))
+	return nil
 }
 
-func (h *handler) servePatch(w http.ResponseWriter, r *http.Request, kind, id string) {
+func (h *handler) servePatch(w http.ResponseWriter, r *http.Request, kind, id string, p *push) error {
 	body, err := h.readBody(w, r)
 	if err != nil {
-		h.fail(w, r, err)
-		return
+		return err
 	}
+	p.read(body)
 	ops, err := decodePatch(body)
 	if err != nil {
-		h.fail(w, r, err)
-		return
+		return err
 	}
 	ctx, base := r.Context(), h.base(r)
 	h.writeMu.Lock()
@@ -639,95 +663,85 @@ func (h *handler) servePatch(w http.ResponseWriter, r *http.Request, kind, id st
 	if kind == kindUsers {
 		cur, err := h.backend.GetUser(ctx, id)
 		if err != nil {
-			h.fail(w, r, err)
-			return
+			return err
 		}
 		if err := checkIfMatch(r, userVersion(cur)); err != nil {
-			h.fail(w, r, err)
-			return
+			return err
 		}
 		work := userPatchBase(cur)
 		if err := applyPatch(work, ops, userSchemaInfo); err != nil {
-			h.fail(w, r, err)
-			return
+			return err
 		}
 		in, err := decodeUser(work)
 		if err != nil {
-			h.fail(w, r, err)
-			return
+			return err
 		}
 		if in.UserName == "" {
-			h.fail(w, r, badRequest(scimTypeInvalidValue, "userName is required"))
-			return
+			return badRequest(scimTypeInvalidValue, "userName is required")
 		}
 		next := in.User
 		next.ID, next.Groups = cur.ID, nil
 		if !in.hasExternalID {
 			next.ExternalID = cur.ExternalID
 		}
-		if sameUser(next, cur) {
+		if !in.hasActive {
+			next.Active = cur.Active
+		}
+		if sameUser(next, cur) && !cur.Drifted {
 			h.writeResource(w, http.StatusOK, renderUser(cur, base))
-			return
+			return nil
 		}
 		updated, err := h.backend.ReplaceUser(ctx, id, next)
 		if err != nil {
-			h.fail(w, r, mutabilityError(err, next.ExternalID != cur.ExternalID))
-			return
+			return mutabilityError(err, next.ExternalID != cur.ExternalID)
 		}
 		h.writeResource(w, http.StatusOK, renderUser(updated, base))
-		return
+		return nil
 	}
 
 	cur, err := h.backend.GetGroup(ctx, id)
 	if err != nil {
-		h.fail(w, r, err)
-		return
+		return err
 	}
 	if err := checkIfMatch(r, groupVersion(cur)); err != nil {
-		h.fail(w, r, err)
-		return
+		return err
 	}
 	work := groupPatchBase(cur)
 	if err := applyPatch(work, ops, groupSchemaInfo); err != nil {
-		h.fail(w, r, err)
-		return
+		return err
 	}
 	in, err := decodeGroup(work)
 	if err != nil {
-		h.fail(w, r, err)
-		return
+		return err
 	}
 	if in.DisplayName == "" {
-		h.fail(w, r, badRequest(scimTypeInvalidValue, "displayName is required"))
-		return
+		return badRequest(scimTypeInvalidValue, "displayName is required")
 	}
 	next := in.Group
 	next.ID = cur.ID
 	if sameGroup(next, cur) {
 		h.writeResource(w, http.StatusOK, h.renderGroupOne(ctx, cur, base))
-		return
+		return nil
 	}
 	updated, err := h.backend.ReplaceGroup(ctx, id, next)
 	if err != nil {
-		h.fail(w, r, err)
-		return
+		return err
 	}
 	h.writeResource(w, http.StatusOK, h.renderGroupOne(ctx, updated, base))
+	return nil
 }
 
-func (h *handler) serveDelete(w http.ResponseWriter, r *http.Request, kind, id string) {
+func (h *handler) serveDelete(w http.ResponseWriter, r *http.Request, kind, id string) error {
 	ctx := r.Context()
 	h.writeMu.Lock()
 	defer h.writeMu.Unlock()
 	if r.Header.Get("If-Match") != "" {
 		res, err := h.loadOne(ctx, kind, id, "")
 		if err != nil {
-			h.fail(w, r, err)
-			return
+			return err
 		}
 		if err := checkIfMatch(r, res["meta"].(map[string]any)["version"].(string)); err != nil {
-			h.fail(w, r, err)
-			return
+			return err
 		}
 	}
 	var err error
@@ -737,8 +751,8 @@ func (h *handler) serveDelete(w http.ResponseWriter, r *http.Request, kind, id s
 		err = h.backend.DeleteGroup(ctx, id)
 	}
 	if err != nil {
-		h.fail(w, r, err)
-		return
+		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
+	return nil
 }

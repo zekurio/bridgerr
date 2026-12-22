@@ -3,12 +3,14 @@
 package directory
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,9 +26,8 @@ import (
 // MetaLastPush is the meta key holding the time of the last SCIM request.
 const MetaLastPush = "last_scim_push_at"
 
-// Reconciler is the part of the engine the directory needs.
-type Reconciler interface {
-	ReconcileUsers(ctx context.Context, actor engine.Actor, subs []string, mode engine.Mode)
+// Auditor is the part of the engine the directory needs.
+type Auditor interface {
 	Audit(ctx context.Context, actor engine.Actor, sub, service, event, outcome, message string, dur time.Duration, logs []sandbox.LogLine) int64
 }
 
@@ -35,10 +36,10 @@ type Reconciler interface {
 // A user's SCIM id is the externalId the IdP sends, which for Pocket ID is
 // the OIDC sub: the same person arriving over SCIM and over OIDC is one row.
 type Backend struct {
-	store *store.Store
-	rec   Reconciler
-	log   *slog.Logger
-	queue *Queue
+	store  *store.Store
+	audits Auditor
+	log    *slog.Logger
+	queue  *Queue
 
 	touchMu   sync.Mutex
 	lastTouch time.Time
@@ -48,11 +49,11 @@ var _ scim.Backend = (*Backend)(nil)
 
 // New creates the backend. Reconciliation runs through queue, which the
 // caller owns (and flushes or stops on shutdown).
-func New(st *store.Store, rec Reconciler, queue *Queue, log *slog.Logger) *Backend {
+func New(st *store.Store, audits Auditor, queue *Queue, log *slog.Logger) *Backend {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Backend{store: st, rec: rec, queue: queue, log: log}
+	return &Backend{store: st, audits: audits, queue: queue, log: log}
 }
 
 // touch records that the IdP talked to us, at most every few seconds.
@@ -72,7 +73,22 @@ func (b *Backend) touch(ctx context.Context) {
 }
 
 func (b *Backend) audit(ctx context.Context, sub, event, message string) {
-	b.rec.Audit(ctx, engine.SCIM, sub, "", event, "ok", message, 0, nil)
+	b.audits.Audit(ctx, engine.SCIM, sub, "", event, "ok", message, 0, nil)
+}
+
+// Refused notes in the audit log that a push was turned down. The IdP may keep
+// that to itself, and the person concerned stays as they were until somebody
+// notices.
+func (b *Backend) Refused(ctx context.Context, r scim.Refusal) {
+	what, sub := r.Kind, ""
+	if r.Kind == "user" && checkID("id", r.ID) == nil {
+		sub = r.ID
+	}
+	if name := cmp.Or(r.Name, r.ID); name != "" {
+		what = fmt.Sprintf("%s %q", r.Kind, name)
+	}
+	b.audits.Audit(ctx, engine.SCIM, sub, "", "scim."+r.Kind+"."+r.Action, "error",
+		fmt.Sprintf("%s was refused (%d): %s", what, r.Status, r.Reason), 0, nil)
 }
 
 func invalid(format string, a ...any) error {
@@ -103,22 +119,37 @@ func checkID(what, id string) error {
 // users
 // ---------------------------------------------------------------------------
 
-func attrsOf(u *store.User) store.SCIMAttrs {
-	if u.SCIM != nil {
-		return *u.SCIM
-	}
-	// Never pushed over SCIM (the user only signed in): describe what we
-	// know, so the IdP can adopt the row with a PUT.
+// recordOf returns the attributes that count. A sign-in changes them too, so
+// they can differ from what SCIM last said.
+func recordOf(u *store.User) store.SCIMAttrs {
 	return store.SCIMAttrs{
 		UserName: u.Username, DisplayName: u.Name, GivenName: u.GivenName,
 		FamilyName: u.FamilyName, Email: u.Email, Active: u.Active,
 	}
 }
 
+// attrsOf returns the attributes the IdP is told.
+func attrsOf(u *store.User) store.SCIMAttrs {
+	if u.SCIM != nil {
+		return *u.SCIM
+	}
+	// Never pushed over SCIM (the user only signed in): describe what we
+	// know, so the IdP can adopt the row with a PUT.
+	return recordOf(u)
+}
+
+// drifted reports whether a push of what SCIM last said would change the user.
+func drifted(u *store.User) bool {
+	pushed := *u
+	apply(&pushed, attrsOf(u))
+	return recordOf(&pushed) != recordOf(u)
+}
+
 func toSCIMUser(u *store.User, groups []scim.GroupRef) scim.User {
 	a := attrsOf(u)
 	return scim.User{
-		ID: u.Sub, ExternalID: u.Sub,
+		Drifted: drifted(u),
+		ID:      u.Sub, ExternalID: u.Sub,
 		UserName: a.UserName, DisplayName: a.DisplayName, GivenName: a.GivenName,
 		FamilyName: a.FamilyName, Email: a.Email, Active: a.Active,
 		Groups: groups, Created: u.CreatedAt, Updated: u.UpdatedAt,
@@ -136,7 +167,7 @@ func attrsFrom(in scim.User) store.SCIMAttrs {
 func apply(u *store.User, a store.SCIMAttrs) {
 	u.SCIM = &a
 	u.Username = a.UserName
-	u.Email = a.Email
+	u.EmailVerified, u.Email = u.VerifiedByPush(a.Email), a.Email
 	u.GivenName, u.FamilyName = a.GivenName, a.FamilyName
 	u.Name = a.DisplayName
 	if u.Name == "" {
@@ -212,18 +243,17 @@ func (b *Backend) GetUser(ctx context.Context, id string) (scim.User, error) {
 	return toSCIMUser(u, groups), nil
 }
 
-func (b *Backend) checkUsername(ctx context.Context, username, sub string) error {
-	taken, err := b.store.UsernameTaken(ctx, username, sub)
-	if err != nil {
-		return err
+// userError turns a refused username into a SCIM error. After a conflict the
+// IdP retries on its next sync, by which time the other user has been renamed
+// or removed.
+func userError(err error) error {
+	if taken := (*store.UsernameTakenError)(nil); errors.As(err, &taken) {
+		return conflict("userName %q belongs to another user", taken.Username)
 	}
-	if taken {
-		// Two live people with one username would map to the same app
-		// account. The IdP retries on its next sync, by which time the
-		// other user has been renamed or removed.
-		return conflict("userName %q belongs to another user", username)
+	if errors.Is(err, store.ErrUsernameInvalid) {
+		return invalid("userName has control characters or nothing visible in it")
 	}
-	return nil
+	return err
 }
 
 // CreateUser stores a new user under the IdP's externalId.
@@ -232,9 +262,6 @@ func (b *Backend) CreateUser(ctx context.Context, in scim.User) (scim.User, erro
 	sub := in.ExternalID
 	if err := checkID("externalId", sub); err != nil {
 		return scim.User{}, fmt.Errorf("%w (bridgerr keys users by the IdP's immutable user id, the OIDC sub)", err)
-	}
-	if err := b.checkUsername(ctx, in.UserName, sub); err != nil {
-		return scim.User{}, err
 	}
 	revived := false
 	u, _, err := b.store.MutateUser(ctx, sub, func(u *store.User, exists bool) error {
@@ -247,7 +274,7 @@ func (b *Backend) CreateUser(ctx context.Context, in scim.User) (scim.User, erro
 		return nil
 	})
 	if err != nil {
-		return scim.User{}, err
+		return scim.User{}, userError(err)
 	}
 	msg := "user " + in.UserName
 	if revived {
@@ -289,43 +316,62 @@ func (b *Backend) ReplaceUser(ctx context.Context, id string, in scim.User) (sci
 	if in.ID != id || in.ExternalID != id {
 		return scim.User{}, invalid("id and externalId are immutable")
 	}
-	if err := b.checkUsername(ctx, in.UserName, id); err != nil {
-		return scim.User{}, err
-	}
 	next := attrsFrom(in)
-	var change string
-	var deactivated bool
-	u, _, err := b.store.MutateUser(ctx, id, func(u *store.User, exists bool) error {
-		if !exists || u.Deleted() {
-			return scim.ErrNotFound
-		}
-		before, wasActive := attrsOf(u), u.Active
-		fresh := u.SCIM == nil
-		apply(u, next)
-		change = describeChange(before, next)
-		if change == "" && fresh {
-			change = "now managed over SCIM"
-		}
-		deactivated = wasActive && !u.Active
-		return nil
-	})
+	u, err := b.change(ctx, id, func(u *store.User) { apply(u, next) })
 	if err != nil {
-		return scim.User{}, err
-	}
-	if change != "" {
-		b.audit(ctx, id, "scim.user.update", change)
-		if deactivated {
-			if err := b.store.DeleteSessionsOf(ctx, id); err != nil {
-				b.log.Error("cannot end sessions of deactivated user", "user", id, "error", err)
-			}
-		}
-		b.queue.Add(id)
+		return scim.User{}, userError(err)
 	}
 	groups, err := b.userGroups(ctx, id)
 	if err != nil {
 		return scim.User{}, err
 	}
 	return toSCIMUser(u, groups), nil
+}
+
+// DeactivateUser ends a user's access and changes nothing else.
+func (b *Backend) DeactivateUser(ctx context.Context, id string) error {
+	_, err := b.change(ctx, id, func(u *store.User) {
+		said := attrsOf(u)
+		said.Active = false
+		u.SCIM, u.Active, u.Source = &said, false, store.SourceSCIM
+	})
+	return err
+}
+
+// change stores what the IdP says about a user and sees to what follows.
+//
+// What changes is judged by the record, not by what SCIM said before: a
+// repeated push has to put right what differs from it.
+func (b *Backend) change(ctx context.Context, id string, set func(*store.User)) (*store.User, error) {
+	var change string
+	u, _, err := b.store.MutateUser(ctx, id, func(u *store.User, exists bool) error {
+		if !exists || u.Deleted() {
+			return scim.ErrNotFound
+		}
+		said, was, fresh := attrsOf(u), recordOf(u), u.SCIM == nil
+		set(u)
+		change = describeChange(said, *u.SCIM)
+		if change == "" {
+			change = describeChange(was, recordOf(u))
+		}
+		if change == "" && fresh {
+			change = "now managed over SCIM"
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !u.Active {
+		if err := b.store.DeleteSessionsOf(ctx, id); err != nil {
+			b.log.Error("cannot end sessions of deactivated user", "user", id, "error", err)
+		}
+	}
+	if change != "" {
+		b.audit(ctx, id, "scim.user.update", change)
+		b.queue.Add(id)
+	}
+	return u, nil
 }
 
 // DeleteUser marks the user as removed at the IdP. The row stays as a
@@ -347,7 +393,7 @@ func (b *Backend) DeleteUser(ctx context.Context, id string) error {
 		if !exists || u.Deleted() {
 			return scim.ErrNotFound
 		}
-		now := time.Now().UTC()
+		now := b.store.Now()
 		u.DeletedAt = &now
 		u.SCIM = nil
 		u.Source = store.SourceSCIM
@@ -492,8 +538,15 @@ func (b *Backend) ReplaceGroup(ctx context.Context, id string, in scim.Group) (s
 	}
 	g := &store.Group{ID: id, ExternalID: in.ExternalID, DisplayName: in.DisplayName, Members: members}
 	changed, err := b.store.ReplaceGroup(ctx, g)
-	if err != nil {
+	if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrNotFound) {
+		// The name or a new member has to wait, losing access must not.
+		if err := b.removeMembers(ctx, cur, members); err != nil {
+			return scim.Group{}, err
+		}
 		return scim.Group{}, groupError(err)
+	}
+	if err != nil {
+		return scim.Group{}, err
 	}
 	msg := fmt.Sprintf("group %q: %d → %d member(s)", in.DisplayName, len(cur.Members), len(members))
 	if cur.DisplayName != in.DisplayName {
@@ -502,6 +555,21 @@ func (b *Backend) ReplaceGroup(ctx context.Context, id string, in scim.Group) (s
 	b.audit(ctx, "", "scim.group.update", msg)
 	b.queue.Add(changed...)
 	return b.GetGroup(ctx, id)
+}
+
+// removeMembers takes everybody out of the group who is not in keep.
+func (b *Backend) removeMembers(ctx context.Context, cur *store.Group, keep []string) error {
+	left := slices.DeleteFunc(slices.Clone(cur.Members), func(sub string) bool { return !slices.Contains(keep, sub) })
+	if len(left) == len(cur.Members) {
+		return nil
+	}
+	changed, err := b.store.ReplaceGroup(ctx, &store.Group{ID: cur.ID, ExternalID: cur.ExternalID, DisplayName: cur.DisplayName, Members: left})
+	if err != nil {
+		return err
+	}
+	b.audit(ctx, "", "scim.group.update", fmt.Sprintf("group %q: %d → %d member(s)", cur.DisplayName, len(cur.Members), len(left)))
+	b.queue.Add(changed...)
+	return nil
 }
 
 // DeleteGroup removes a group.

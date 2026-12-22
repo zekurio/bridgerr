@@ -44,7 +44,7 @@ export function ConfirmHost(): JSX.Element {
                 </p>
               )}
             </Show>
-            <div class="mt-5 flex flex-wrap justify-end gap-2">
+            <div class="dialog-actions mt-4">
               <AlertDialogClose class="btn">Cancel</AlertDialogClose>
               <AlertDialogClose
                 class="btn"

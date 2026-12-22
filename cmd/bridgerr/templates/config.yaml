@@ -1,0 +1,11 @@
+# bridgerr test and bridgerr dev need only the connections and the services in
+# services.d/.
+{{.Stanza}}
+# bridgerr serve needs this too. bridgerr validate says what is missing.
+server:
+  base_url: "" # where people open bridgerr, e.g. https://accounts.example.com
+oidc:
+  issuer: "" # your identity provider, e.g. https://id.example.com
+  client_id: ""
+  # client_secret: { file: /run/secrets/bridgerr-oidc }
+admin_groups: [] # who may open the admin panel, as named by the identity provider

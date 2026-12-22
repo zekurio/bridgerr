@@ -1,0 +1,150 @@
+/* The frame: a plain header on the blush page, then the page itself. */
+@layer components {
+  .top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 2.25rem;
+    max-width: var(--page);
+    margin-inline: auto;
+    padding: 1.25rem var(--gutter);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+    gap: 0.6rem;
+    font-size: 1.3125rem;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    text-decoration: none;
+  }
+  .brand .mark {
+    width: 2.25rem;
+  }
+  .top-nav {
+    display: flex;
+    gap: 0.25rem;
+    margin-inline: -0.75rem;
+  }
+  .top-link {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-height: 2.75rem;
+    padding: 0.35rem 0.75rem;
+    border: 0;
+    border-radius: 1rem;
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-weight: 500;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .top-link:hover {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-thickness: 0.1em;
+    text-underline-offset: 0.25em;
+  }
+  .top-link[aria-current] {
+    color: var(--ink);
+    font-weight: 700;
+  }
+  .top-link svg {
+    width: 1.125rem;
+    height: 1.125rem;
+    flex: none;
+  }
+  .count {
+    min-width: 1.5rem;
+    padding: 0 0.4rem;
+    border-radius: 1rem;
+    background: var(--danger);
+    color: var(--danger-ink);
+    font-size: 0.9375rem;
+    font-weight: 700;
+    line-height: 1.5rem;
+    text-align: center;
+  }
+  .top-person {
+    max-width: 16rem;
+    margin-inline: auto -0.75rem;
+  }
+
+  .page {
+    max-width: var(--page);
+    margin-inline: auto;
+    padding: 1rem var(--gutter) 4rem;
+  }
+  .page-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1.25rem 2rem;
+    margin-bottom: 2rem;
+  }
+  .page-head p {
+    max-width: 62ch;
+    margin: 0.9rem 0 0;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+  /* What a page is about lies on white sheets, one for each part. */
+  .page > :is(section, ul, ol, div, form, dl):not(.page-head, .bare) {
+    --bg: var(--surface);
+    --btn: var(--sunken);
+    --btn-hover: light-dark(#f8d6d2, #6d3046);
+    padding: 1.75rem;
+    border-radius: 2.25rem;
+    background: var(--surface);
+  }
+  .page > :not(.page-head) + :not(.page-head) {
+    margin-top: 1rem;
+  }
+
+  @media (max-width: 60rem) {
+    .top {
+      column-gap: 0.75rem;
+      padding-block: 0.5rem;
+    }
+    /* Every page stays in sight, on a second line if need be. */
+    .top-nav {
+      order: 1;
+      flex: 1 0 100%;
+      flex-wrap: wrap;
+      gap: 0;
+    }
+    .top-person {
+      max-width: 11rem;
+    }
+    .page > :is(section, ul, ol, div, form, dl):not(.page-head, .bare) {
+      margin-inline: -0.5rem;
+      padding: 1.25rem;
+      border-radius: 1.75rem;
+    }
+  }
+
+  /* Signed out: nothing but the logo, one sentence and the way in. */
+  .gate {
+    display: grid;
+    align-content: center;
+    justify-items: start;
+    max-width: 46rem;
+    min-height: 100dvh;
+    margin-inline: auto;
+    padding: 2rem var(--gutter) 12dvh;
+  }
+  .gate .mark {
+    width: 6.5rem;
+  }
+  .gate h1 {
+    margin-top: 2.25rem;
+    font-size: clamp(3rem, 1.6rem + 6vw, 5.5rem);
+    line-height: 0.93;
+    letter-spacing: -0.055em;
+  }
+}

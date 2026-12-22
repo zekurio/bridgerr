@@ -12,6 +12,14 @@ Users are keyed in bridgerr's SQLite store by their immutable OIDC `sub`, which 
 
 Deleting a user over SCIM marks the user as deleted, terminates their active bridgerr browser sessions, and queues revocation for their linked services. Once all links are gone, the user row is removed cleanly. Deactivating a user (`active: false`) also ends their browser sessions immediately.
 
+Signing in does not undo either of them. While `scim.enabled` is true, somebody whom SCIM has deactivated cannot sign in until the identity provider activates them again. A deleted person cannot finish a sign-in that began before the deletion. One that begins later counts as a new decision of the identity provider and brings the person back.
+
+A `PUT` or `PATCH` without a value for `active` keeps the one there is. That includes a `PATCH` that removes `active` or sets it to `null`.
+
+Losing access wins over an invalid push. When bridgerr has to refuse a push of a user, and `active: false` is readable in it, bridgerr deactivates the person all the same. It ends their sessions and closes their accounts. The rest of the push has no effect, and the answer is still an error, so the identity provider keeps reporting it. The error ends with "the user is inactive now". This also goes for a `POST` with a person bridgerr already knows. The exception is a request with an `If-Match` header for an older version of the person, which asks for all or nothing. When bridgerr has to refuse a group push, it still takes out the members who are no longer listed.
+
+The audit log has every push that was answered with a 4xx status, as `scim.user.*` or `scim.group.*` with the outcome `error`. If the identity provider repeats a push and bridgerr refuses it for the same reason, there is one entry a day, until a push for the same user or group succeeds. A request with a wrong token is only in the server log, because anybody could send one.
+
 ## Push debouncing
 
 Identity providers often push an entire directory sync as a burst of separate HTTP requests. Creating a user happens before updating the group that grants service access, and moving someone between groups can remove them from the old group before adding them to the new one.
@@ -25,8 +33,10 @@ Both OIDC logins and SCIM pushes can carry group memberships, and identity provi
 `groups_source` controls which source drives `access.groups` and `admin_groups`:
 
 - `auto` (default): uses the OIDC `groups` claim until the first SCIM group arrives, then permanently switches to SCIM group memberships only.
-- `oidc`: uses only the `groups` claim from the user's last OIDC login.
+- `oidc`: uses only the `groups` claim from the user's last OIDC login. Somebody who has never signed in, or whose last login had no such claim, is in no group.
 - `scim`: uses only SCIM group memberships.
+
+**The switch in `auto` and `on_revoke: delete` do not go together.** The first group that arrives over SCIM replaces the claim groups of every user, and the names or members may differ. Whoever loses access that way also loses the account when a service has `on_revoke: delete`, after [`delete_after`](reconciliation.md#deleting-later) has passed. The same happens when somebody renames a group later. Before you turn on SCIM, set `on_revoke: suspend`, and look at the **People** page afterwards. See [Losing a whole group](reconciliation.md#losing-a-whole-group).
 
 When you change `groups_source` and restart bridgerr, startup recomputes effective groups for every stored user.
 
@@ -49,13 +59,13 @@ Up to 4 service providers sync concurrently, with sequential HTTP requests per p
 1. `GET /Users?startIndex=1&count=1000` (paginated, no `filter`). `itemsPerPage` must match the page length, and a page with more than 1000 items fails the sync.
 2. `GET /Groups?startIndex=1&count=1000` unless group sync is disabled.
 3. For each eligible local user, matched by `externalId` equal to the Pocket ID user ID (the OIDC `sub`):
-   - Missing remotely: `POST /Users`. Pocket ID uses the returned `id` as the member reference when syncing groups later in the same pass. Users with unverified emails are skipped.
+   - Missing remotely: `POST /Users`. Pocket ID uses the returned `id` as the member reference when syncing groups later in the same pass. Users with unverified emails are skipped, so every address it pushes is verified (`ctx.user.emailVerified`).
    - Present and different: `PUT /Users/{id}` with the full resource. Pocket ID never sends `PATCH`. It compares `userName`, `name.givenName`, `name.familyName`, `displayName`, `active`, and `emails[].{value,primary}` using exact string equality.
 4. Any remote user whose `externalId` is no longer eligible: `DELETE /Users/{id}` (`404` counts as success).
 5. For each local group, matched by `externalId` equal to the Pocket ID group ID: `POST /Groups` or `PUT /Groups/{id}` when `displayName` or the member ID set differs. A group response missing `members` (or with `members: null`) is treated as drifted and PUT on every sync, so bridgerr always emits `"members": []` for empty groups.
 6. Any remote group with an unknown `externalId`: `DELETE /Groups/{id}`.
 
-On `409` (for example, two users swapping usernames in one pass), bridgerr answers with SCIM `409 uniqueness`. Pocket ID logs the error for that resource, finishes the rest of the sync, and converges on the next pass.
+When somebody gets a username before its previous owner is renamed or deleted, bridgerr answers with SCIM `409 uniqueness`. Pocket ID logs the error for that resource, finishes the rest of the sync, and converges on the next pass. Two people who swap usernames between two syncs stay in conflict: give one of them a third name, sync, and then give them the name they want.
 
 ### Echoing SCIM attributes verbatim
 

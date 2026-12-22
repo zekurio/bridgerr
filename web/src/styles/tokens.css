@@ -1,0 +1,98 @@
+/* ---------------------------------------------------------------------------
+   Colour. A blush page, white sheets on it, and one ink: oxblood. The ink does
+   everything a brand colour would, so a second colour always means something:
+   red for what failed, butter for what to read before you go on.
+   Contrast on every ground it is used on: text 4.5:1 or more, outlines of
+   controls 3:1 or more. Check again when you change a value.
+   ------------------------------------------------------------------------ */
+:root {
+  color-scheme: light dark;
+
+  --bg: light-dark(#f8cdc8, #2c0c18);
+  --surface: light-dark(#ffffff, #48182a);
+  --sunken: light-dark(#fbe6e3, #5b2437);
+  --ink: light-dark(#4a0e22, #fbdcd7);
+  --ink-2: light-dark(#6f3042, #dfa9ad);
+  --ink-3: light-dark(#83404f, #cf9299);
+  /* What is missing: the outline of an app you have no account in. */
+  --ghost: light-dark(#ac5e67, #a96475);
+  --line: light-dark(#f3d9d6, #63293d);
+  --line-strong: light-dark(#a35c69, #bd7886);
+
+  --accent: var(--ink);
+  --accent-hover: light-dark(#6b1a35, #ffffff);
+  --accent-ink: light-dark(#ffffff, #2c0c18);
+  --accent-soft: light-dark(#f8cdc8, #7a3a50);
+  --focus: var(--ink);
+
+  --danger: light-dark(#b01020, #ff8a80);
+  --danger-hover: light-dark(#8a0a18, #ffaaa2);
+  --danger-soft: light-dark(#ffdcda, #6d1626);
+  --danger-ink: light-dark(#ffffff, #33060d);
+  --butter: light-dark(#ffe7a8, #5a3a17);
+
+  --shadow-pop: 0 1.25rem 3rem -1rem light-dark(rgb(74 14 34 / 0.35), rgb(0 0 0 / 0.7));
+  --backdrop: light-dark(rgb(74 14 34 / 0.42), rgb(16 3 8 / 0.7));
+
+  /* A button on the page is white; on a white sheet it is blush. */
+  --btn: var(--surface);
+  --btn-hover: light-dark(#fff3f1, #5b2437);
+
+  --page: 84rem;
+  --gutter: 2.5rem;
+  --ease-land: cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+@media (max-width: 60rem) {
+  :root {
+    --gutter: 1.25rem;
+  }
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+/* On a sheet, "the background" is the sheet. */
+.sheet,
+.panel,
+.dialog,
+.drawer,
+.popup {
+  --bg: var(--surface);
+  --btn: var(--sunken);
+  --btn-hover: light-dark(#f8d6d2, #6d3046);
+}
+
+/* The five link states. Anything with data-status can use --st. Only a failure
+   has a colour of its own; the others differ in shape and wording. */
+[data-status] {
+  --st: var(--ink);
+}
+[data-status="error"] {
+  --st: var(--danger);
+}
+[data-status="unlinked"],
+[data-status="suspended"] {
+  --st: var(--ink-3);
+}
+
+@theme inline {
+  --font-sans: "Familjen Grotesk", ui-sans-serif, system-ui, "Noto Sans", sans-serif;
+  --font-mono: "Spline Sans Mono", ui-monospace, Menlo, Consolas, monospace;
+
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-sunken: var(--sunken);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+}

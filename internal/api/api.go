@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,6 +39,8 @@ type API struct {
 	Auth    *auth.Auth
 	Version string
 	Log     *slog.Logger
+	// NextSweep tells when the next sweep is due, nil when that is not known.
+	NextSweep func() *time.Time
 }
 
 type ctxKey int
@@ -58,15 +61,21 @@ func (a *API) Handler() http.Handler {
 		writeError(w, http.StatusMethodNotAllowed, "bad_request", "Method not allowed.", 0)
 	})
 
+	// The only route a stranger may read. The sign-in page needs it.
+	r.Get("/hello", a.hello)
+
 	r.Group(func(r chi.Router) {
 		r.Use(a.requireUser)
 		r.Get("/me", a.me)
 		r.Get("/services", a.services)
+		r.Get("/services/{id}/history", a.history)
 		r.Post("/services/{id}/activate", a.activate)
 		r.Post("/services/{id}/sync", a.sync)
 		r.Post("/services/{id}/actions/{action}", a.action)
 		r.Post("/services/{id}/delete", a.deleteAccount)
-		r.Get("/pending-secrets", a.pendingSecrets)
+		// Reading them empties the queue, so a link must not be able to.
+		r.Post("/pending-secrets", a.pendingSecrets)
+		r.Post("/pending-secrets/confirm", a.confirmSecrets)
 
 		r.Route("/admin", func(r chi.Router) {
 			r.Use(a.requireAdmin)
@@ -75,6 +84,7 @@ func (a *API) Handler() http.Handler {
 			r.Get("/users/{sub}", a.adminUser)
 			r.Post("/users/{sub}/reconcile", a.adminReconcileUser)
 			r.Get("/links", a.adminLinks)
+			r.Get("/links/{sub}/{service}/candidate", a.adminCandidate)
 			r.Post("/links/{sub}/{service}/{op}", a.adminLinkOp)
 			r.Get("/services", a.adminServices)
 			r.Get("/connections", a.adminConnections)
@@ -142,28 +152,14 @@ func (a *API) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
-			if r.Header.Get(auth.CSRFHeader) != auth.CSRFValue {
-				writeError(w, http.StatusForbidden, "forbidden", "Missing "+auth.CSRFHeader+" header.", 0)
-				return
-			}
-			// A cross-site form cannot set the header above; checking the
-			// declared origin as well costs nothing.
-			if o := r.Header.Get("Origin"); o != "" && !a.sameOrigin(o, r) {
-				writeError(w, http.StatusForbidden, "forbidden", "Cross-origin request refused.", 0)
+			if why := a.Auth.CrossSite(r); why != "" {
+				writeError(w, http.StatusForbidden, "forbidden", why, 0)
 				return
 			}
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 		next.ServeHTTP(w, r)
 	})
-}
-
-func (a *API) sameOrigin(origin string, r *http.Request) bool {
-	if strings.EqualFold(strings.TrimRight(origin, "/"), a.Config.Server.BaseURL) {
-		return true
-	}
-	u, err := url.Parse(origin)
-	return err == nil && strings.EqualFold(u.Host, r.Host)
 }
 
 func (a *API) requireUser(next http.Handler) http.Handler {
@@ -261,20 +257,25 @@ type Can struct {
 
 // ServiceView is a service card.
 type ServiceView struct {
-	ID            string           `json:"id"`
-	Name          string           `json:"name"`
-	Description   *string          `json:"description"`
-	Icon          *string          `json:"icon"`
-	URL           *string          `json:"url"`
-	Provision     string           `json:"provision"`
-	Status        string           `json:"status"`
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Description *string `json:"description"`
+	Icon        *string `json:"icon"`
+	URL         *string `json:"url"`
+	Provision   string  `json:"provision"`
+	Status      string  `json:"status"`
+	// Available is false when the adapter did not load.
+	Available     bool             `json:"available"`
 	HasAccess     bool             `json:"has_access"`
 	ExternalID    *string          `json:"external_id"`
 	Info          []store.InfoItem `json:"info"`
 	LastSyncedAt  *string          `json:"last_synced_at"`
 	StatusMessage *string          `json:"status_message"`
-	Can           Can              `json:"can"`
-	Actions       []actionDef      `json:"actions"`
+	// DeleteAt is when the account is due to be deleted because access ended.
+	DeleteAt   *string     `json:"delete_at"`
+	NeedsAdmin bool        `json:"needs_admin"`
+	Can        Can         `json:"can"`
+	Actions    []actionDef `json:"actions"`
 }
 
 type actionDef = sandbox.ActionDef
@@ -301,37 +302,84 @@ func serviceName(svc *engine.Service) string {
 	return svc.Cfg.ID
 }
 
-// statusMessage explains a link's state to its owner. Adapter error text
-// stays in the admin panel: it may quote SQL or internal host names.
+// needsAdmin reports whether something is wrong with the account that its
+// owner cannot put right by trying again: nothing would run, or the same
+// input would get the same answer.
+func needsAdmin(svc *engine.Service, link *store.Link, hasAccess bool) bool {
+	switch {
+	case link == nil:
+		return false
+	case link.Held, link.UserError != "", link.Status == store.StatusOutOfSync:
+		return true
+	case link.Status == store.StatusError:
+		return svc.Adapter == nil || !hasAccess || link.ErrorKind == engine.ErrKindUnfinished ||
+			link.ErrorKind == engine.ErrKindMissing || link.ErrorKind == engine.ErrKindRevoke || link.ErrorKind == engine.ErrKindDelete
+	case link.Status == store.StatusSuspended:
+		return hasAccess && !svc.Adapter.Has(sandbox.HookResume)
+	}
+	return false
+}
+
+// statusMessage explains a link's state to its owner. Of the adapter's errors
+// only a UserError is written for them. All other error text stays in the
+// admin panel: it may quote SQL or internal host names.
 func statusMessage(svc *engine.Service, link *store.Link, hasAccess bool) string {
 	if link == nil {
 		return ""
 	}
+	if link.Held {
+		// Also when suspending it again failed: that is for the admin to see.
+		if link.Linked() {
+			return "Suspended by an administrator."
+		}
+		return "An administrator put this on hold. Ask them to lift the hold before you set up an account."
+	}
+	const accessEnded = "Your access ended, but the account could not be closed yet."
+	if link.UserError != "" {
+		if link.ErrorKind == engine.ErrKindRevoke || link.ErrorKind == engine.ErrKindDelete {
+			return accessEnded + " " + link.UserError // the script does not say why it ran
+		}
+		return link.UserError
+	}
+
+	var what string
+	next := "Try again, and ask an administrator if it keeps failing."
 	switch link.Status {
 	case store.StatusError:
 		switch link.ErrorKind {
 		case engine.ErrKindRegister:
-			return "Creating your account did not work. Try again; if it keeps failing, ask an administrator."
-		case engine.ErrKindRevoke:
-			return "Your access ended, but the account could not be closed yet. An administrator needs to look at this."
+			what = "Creating your account did not work."
+		case engine.ErrKindUnfinished:
+			what = "Creating your account did not finish, so the app may already have one."
+		case engine.ErrKindRevoke, engine.ErrKindDelete:
+			what = accessEnded
 		case engine.ErrKindMissing:
-			return "The account could not be found in the app any more. An administrator needs to look at this."
+			what = "The account could not be found in the app any more."
+		default:
+			what = "The app did not accept your current profile."
 		}
-		return "Your account could not be updated with your current profile. Try Sync; if it keeps failing, ask an administrator."
 	case store.StatusOutOfSync:
 		return "Your profile changed, but this app cannot be updated automatically. An administrator needs to apply the change."
 	case store.StatusSuspended:
 		switch {
-		case link.Held:
-			return "Suspended by an administrator."
+		case !hasAccess && svc.Cfg.OnRevoke == config.OnRevokeDelete:
+			// It is deleted later, see ServiceView.DeleteAt.
+			return "You no longer have access, so this account is suspended."
 		case !hasAccess:
-			return "Suspended because you no longer have access to this service."
+			return "You no longer have access, so this account is suspended. Nothing in it was deleted."
 		case link.ErrorKind == engine.ErrKindResume:
-			return "Your access is back, but re-enabling the account did not work. Try Sync; if it keeps failing, ask an administrator."
+			what = "Your access is back, but turning the account on again did not work."
+			next = "Use Check now, and ask an administrator if it keeps failing."
+		default:
+			what, next = "Suspended.", "Use Check now to turn the account on again."
 		}
-		return "Suspended. Use Sync to re-enable the account."
+	default:
+		return ""
 	}
-	return ""
+	if needsAdmin(svc, link, hasAccess) {
+		next = "An administrator needs to look at this."
+	}
+	return what + " " + next
 }
 
 func (a *API) serviceView(u *store.User, svc *engine.Service, link *store.Link) ServiceView {
@@ -345,6 +393,7 @@ func (a *API) serviceView(u *store.User, svc *engine.Service, link *store.Link) 
 		URL:         strPtr(svc.Cfg.URL),
 		Provision:   svc.Cfg.Provision,
 		Status:      store.StatusUnlinked,
+		Available:   loaded,
 		HasAccess:   hasAccess,
 		Info:        []store.InfoItem{},
 		Actions:     []actionDef{},
@@ -360,13 +409,14 @@ func (a *API) serviceView(u *store.User, svc *engine.Service, link *store.Link) 
 		}
 	}
 	v.StatusMessage = strPtr(statusMessage(svc, link, hasAccess))
-	if !loaded && hasAccess && v.StatusMessage == nil {
-		v.StatusMessage = strPtr("This service is temporarily unavailable.")
+	if !hasAccess {
+		v.DeleteAt = timePtr(engine.DeleteAt(svc, link))
 	}
+	v.NeedsAdmin = needsAdmin(svc, link, hasAccess)
 	v.Can = Can{
-		Activate: loaded && hasAccess && !link.Linked(),
+		Activate: loaded && hasAccess && (link == nil || !link.Linked() && !link.Held && link.ErrorKind != engine.ErrKindUnfinished),
 		Sync:     loaded && link.Linked(),
-		Delete:   loaded && link.Linked() && svc.Adapter.Has(sandbox.HookDelete),
+		Delete:   loaded && link.Linked() && !link.Held && svc.Adapter.Has(sandbox.HookDelete),
 	}
 	if loaded && hasAccess && engine.ActionsAllowed(link) {
 		v.Actions = actionDefs(svc)
@@ -384,15 +434,24 @@ func visible(u *store.User, svc *engine.Service, link *store.Link) bool {
 // portal handlers
 // ---------------------------------------------------------------------------
 
+func (a *API) idpName() string {
+	if a.Config.OIDC.Name != "" {
+		return a.Config.OIDC.Name
+	}
+	return "your identity provider"
+}
+
+// hello answers before there is a session. Anyone who can reach bridgerr can
+// read it, so it holds nothing but the name on the sign-in button.
+func (a *API) hello(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"idp_name": a.idpName()})
+}
+
 func (a *API) me(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	groups := u.Groups
 	if groups == nil {
 		groups = []string{}
-	}
-	idp := a.Config.OIDC.Name
-	if idp == "" {
-		idp = "your identity provider"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": map[string]any{
@@ -400,7 +459,7 @@ func (a *API) me(w http.ResponseWriter, r *http.Request) {
 		},
 		"is_admin": a.Config.IsAdmin(u.Groups),
 		"version":  a.Version,
-		"idp_name": idp,
+		"idp_name": a.idpName(),
 	})
 }
 
@@ -423,6 +482,66 @@ func (a *API) services(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"services": out})
+}
+
+// historyBy names the cause of an event for its subject. It says what kind of
+// cause it was, never who.
+var historyBy = map[string]string{
+	engine.ActorUser:   "you",
+	engine.ActorAdmin:  "admin",
+	engine.ActorSCIM:   "identity",
+	engine.CauseSignIn: "sign_in",
+	engine.ActorSystem: "system",
+}
+
+const (
+	defaultHistory = 20
+	maxHistory     = 100
+)
+
+func (a *API) history(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	id := param(r, "id")
+	limit := defaultHistory
+	if s := r.URL.Query().Get("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 {
+			writeError(w, http.StatusBadRequest, "bad_request", "limit must be a positive number.", 0)
+			return
+		}
+		limit = min(n, maxHistory)
+	}
+	link, err := a.Engine.Link(r.Context(), u.Sub, id)
+	if err != nil {
+		a.internal(w, err)
+		return
+	}
+	// The same rule as the service list: a service that is not on the user's
+	// portal does not exist for them, and neither does its past.
+	if svc := a.Engine.Service(id); svc == nil || !visible(u, svc, link) {
+		writeError(w, http.StatusNotFound, "not_found", "Unknown service.", 0)
+		return
+	}
+	events, err := a.Store.AccountHistory(r.Context(), u.Sub, id, limit)
+	if err != nil {
+		a.internal(w, err)
+		return
+	}
+	type entry struct {
+		TS      string `json:"ts"`
+		Event   string `json:"event"`
+		Outcome string `json:"outcome"`
+		By      string `json:"by"`
+	}
+	out := make([]entry, 0, len(events))
+	for _, e := range events {
+		by, ok := historyBy[e.Cause]
+		if !ok {
+			by = "system"
+		}
+		out = append(out, entry{TS: fmtTime(e.TS), Event: e.Event, Outcome: e.Outcome, By: by})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": out})
 }
 
 // freshView rebuilds the card of one service from current storage.
@@ -457,7 +576,7 @@ func (a *API) portalOp(w http.ResponseWriter, r *http.Request, run func(ctx cont
 	if link, err := a.Engine.Link(r.Context(), u.Sub, id); err != nil {
 		a.internal(w, err)
 		return
-	} else if link == nil && !engine.Eligible(u, svc) {
+	} else if !visible(u, svc, link) {
 		writeError(w, http.StatusNotFound, "not_found", "Unknown service.", 0)
 		return
 	}
@@ -484,14 +603,15 @@ func (a *API) portalOp(w http.ResponseWriter, r *http.Request, run func(ctx cont
 		return
 	}
 	secrets := []engine.Secret{}
-	var message *string
+	var message, secretsID *string
 	if res != nil {
-		if res.Secrets != nil {
-			secrets = res.Secrets
+		if len(res.Secrets) > 0 {
+			secrets, secretsID = res.Secrets, strPtr(res.SecretsID)
+			a.Engine.SecretsShown(u.Sub, res.SecretsID)
 		}
 		message = strPtr(res.Message)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"service": view, "message": message, "secrets": secrets})
+	writeJSON(w, http.StatusOK, map[string]any{"service": view, "message": message, "secrets": secrets, "secrets_id": secretsID})
 }
 
 func (a *API) activate(w http.ResponseWriter, r *http.Request) {
@@ -528,14 +648,28 @@ func (a *API) pendingSecrets(w http.ResponseWriter, r *http.Request) {
 		ServiceID   string          `json:"service_id"`
 		ServiceName string          `json:"service_name"`
 		Secrets     []engine.Secret `json:"secrets"`
+		SecretsID   string          `json:"secrets_id"`
 	}
 	items := []item{}
-	for _, p := range a.Engine.TakePendingSecrets(u.Sub) {
+	for _, p := range a.Engine.PendingSecrets(u.Sub) {
 		name := p.ServiceID
 		if svc := a.Engine.Service(p.ServiceID); svc != nil {
 			name = serviceName(svc)
 		}
-		items = append(items, item{ServiceID: p.ServiceID, ServiceName: name, Secrets: p.Secrets})
+		items = append(items, item{ServiceID: p.ServiceID, ServiceName: name, Secrets: p.Secrets, SecretsID: p.ID})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// confirmSecrets forgets secrets once their owner says that they have them.
+func (a *API) confirmSecrets(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), 0)
+		return
+	}
+	a.Engine.ConfirmSecrets(currentUser(r).Sub, body.IDs)
+	w.WriteHeader(http.StatusNoContent)
 }

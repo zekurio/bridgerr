@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +21,11 @@ type serviceReport struct {
 	Hooks    []string `json:"hooks"`
 	Actions  []string `json:"actions"`
 	Problems []string `json:"problems"`
+	Warnings []string `json:"warnings"`
+	// Add is the YAML that would satisfy the adapter's requires, and Source
+	// the file it belongs in.
+	Add    string `json:"add,omitempty"`
+	Source string `json:"source"`
 }
 
 type connectionReport struct {
@@ -47,7 +51,8 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 Checks: YAML structure and unknown keys, required settings, every secret
 source (files, environment, systemd credentials), connection references and
 aliases, that each script parses in the sandbox, exports register(), declares
-valid actions and has the hooks its on_revoke policy needs.
+valid actions, has the hooks its on_revoke policy needs and gets the
+connections, settings and keys it requires.
 
 With --skip-secrets nothing is read from secret files, environment variables
 or systemd credentials; use it for build-time checks (CI, a Nix build) on a
@@ -78,7 +83,7 @@ Usage: bridgerr validate --config config.yaml [--connections] [--skip-secrets] [
 	defer cancel()
 	rt := sandbox.New(int64(cfg.Runtime.MemoryLimit), cfg.Runtime.Timeout.Std())
 	for _, sc := range cfg.Services {
-		sr := serviceReport{ID: sc.ID, Script: sc.ScriptPath, Hooks: []string{}, Actions: []string{}, Problems: []string{}}
+		sr := serviceReport{ID: sc.ID, Script: sc.ScriptPath, Hooks: []string{}, Actions: []string{}, Problems: []string{}, Warnings: []string{}, Source: sc.Source}
 		a, err := rt.LoadAdapter(ctx, sc.ScriptPath)
 		if err != nil {
 			var le *sandbox.LoadError
@@ -93,6 +98,10 @@ Usage: bridgerr validate --config config.yaml [--connections] [--skip-secrets] [
 				sr.Actions = append(sr.Actions, d.ID)
 			}
 			sr.Problems = append(sr.Problems, engine.CheckPolicy(sc, a)...)
+			problems, warnings := engine.CheckRequires(cfg, sc, a)
+			sr.Problems = append(sr.Problems, problems...)
+			sr.Warnings = append(sr.Warnings, warnings...)
+			sr.Add = missingYAML(cfg, sc, a)
 		}
 		rep.Services = append(rep.Services, sr)
 	}
@@ -116,10 +125,9 @@ Usage: bridgerr validate --config config.yaml [--connections] [--skip-secrets] [
 				cr.LatencyMS = time.Since(start).Milliseconds()
 				done()
 				_ = c.Close()
+				cr.OK = err == nil || connector.CheckWarning(err)
 				if err != nil {
 					cr.Error = err.Error()
-				} else {
-					cr.OK = true
 				}
 			}
 			rep.Connections = append(rep.Connections, cr)
@@ -139,65 +147,21 @@ func finishValidate(rep validateReport, asJSON bool, w io.Writer) int {
 	}
 	for _, s := range rep.Services {
 		errs += len(s.Problems)
+		warns += len(s.Warnings)
 	}
 	for _, c := range rep.Connections {
 		if !c.OK {
 			errs++
+		} else if c.Error != "" {
+			warns++
 		}
 	}
 	rep.OK = errs == 0
 
 	if asJSON {
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		enc.SetEscapeHTML(false)
-		_ = enc.Encode(rep)
+		writeJSON(w, rep)
 	} else {
-		fmt.Fprintf(w, "config %s\n", rep.Config)
-		for _, p := range rep.Problems {
-			mark := "error  "
-			if p.Level != "error" {
-				mark = "warning"
-			}
-			fmt.Fprintf(w, "  %s  %s: %s\n", mark, p.Path, p.Message)
-		}
-		if len(rep.Problems) == 0 {
-			fmt.Fprintln(w, "  ok")
-		}
-		for _, s := range rep.Services {
-			fmt.Fprintf(w, "\nservice %s (%s)\n", s.ID, s.Script)
-			if len(s.Hooks) > 0 {
-				fmt.Fprintf(w, "  hooks    %s\n", strings.Join(s.Hooks, ", "))
-			}
-			if len(s.Actions) > 0 {
-				fmt.Fprintf(w, "  actions  %s\n", strings.Join(s.Actions, ", "))
-			}
-			for _, p := range s.Problems {
-				fmt.Fprintf(w, "  error    %s\n", strings.ReplaceAll(p, "\n", "\n           "))
-			}
-			if len(s.Problems) == 0 {
-				fmt.Fprintln(w, "  ok")
-			}
-		}
-		if len(rep.Connections) > 0 {
-			fmt.Fprintln(w, "\nconnections")
-			for _, c := range rep.Connections {
-				if c.OK {
-					fmt.Fprintf(w, "  ok       %s (%s, %s) in %dms\n", c.Name, c.Type, c.Target, c.LatencyMS)
-				} else {
-					fmt.Fprintf(w, "  error    %s (%s): %s\n", c.Name, c.Type, c.Error)
-				}
-			}
-		}
-		fmt.Fprintln(w)
-		switch {
-		case errs == 0 && warns == 0:
-			fmt.Fprintln(w, "valid")
-		case errs == 0:
-			fmt.Fprintf(w, "valid, with %s\n", plural(warns, "warning"))
-		default:
-			fmt.Fprintf(w, "invalid: %s, %s\n", plural(errs, "error"), plural(warns, "warning"))
-		}
+		newPrinter(w).validation(rep, errs, warns)
 	}
 	if errs > 0 {
 		return 1
@@ -205,9 +169,64 @@ func finishValidate(rep validateReport, asJSON bool, w io.Writer) int {
 	return 0
 }
 
-func plural(n int, word string) string {
-	if n == 1 {
-		return "1 " + word
+func (p *printer) validation(rep validateReport, errs, warns int) {
+	p.printf("%s\n", p.bold(rep.Config))
+	width := 0
+	for _, pr := range rep.Problems {
+		width = max(width, len(pr.Path))
 	}
-	return fmt.Sprintf("%d %ss", n, word)
+	for _, pr := range rep.Problems {
+		mark := p.red("error  ")
+		if pr.Level != "error" {
+			mark = p.yellow("warning")
+		}
+		p.printf("  %s  %-*s  %s\n", mark, width, pr.Path, pr.Message)
+	}
+	if len(rep.Problems) == 0 {
+		p.printf("  %s\n", p.green("ok"))
+	}
+	for _, s := range rep.Services {
+		p.printf("\n%s  %s\n", p.bold("service "+s.ID), p.dim(nearPath(s.Script)))
+		if len(s.Hooks) > 0 {
+			p.field("  ", "hooks", strings.Join(s.Hooks, ", "))
+		}
+		if len(s.Actions) > 0 {
+			p.field("  ", "actions", strings.Join(s.Actions, ", "))
+		}
+		for _, problem := range s.Problems {
+			p.printf("  %s  %s\n", p.red("error  "), strings.ReplaceAll(problem, "\n", "\n           "))
+		}
+		for _, w := range s.Warnings {
+			p.printf("  %s  %s\n", p.yellow("warning"), strings.ReplaceAll(w, "\n", "\n           "))
+		}
+		if s.Add != "" {
+			p.printf("\n  %s\n", p.dim("add to "+nearPath(s.Source)))
+			p.block("    ", p.cyan(s.Add))
+		}
+		if len(s.Problems) == 0 && len(s.Warnings) == 0 {
+			p.printf("  %s\n", p.green("ok"))
+		}
+	}
+	if len(rep.Connections) > 0 {
+		p.printf("\n%s\n", p.bold("connections"))
+		for _, c := range rep.Connections {
+			switch {
+			case c.Error == "":
+				p.printf("  %s       %s (%s, %s) in %d ms\n", p.green("ok"), c.Name, c.Type, c.Target, c.LatencyMS)
+			case c.OK:
+				p.printf("  %s  %s (%s): %s\n", p.yellow("warning"), c.Name, c.Type, c.Error)
+			default:
+				p.printf("  %s  %s (%s): %s\n", p.red("error  "), c.Name, c.Type, c.Error)
+			}
+		}
+	}
+	p.printf("\n")
+	switch {
+	case errs == 0 && warns == 0:
+		p.printf("%s\n", p.green("valid"))
+	case errs == 0:
+		p.printf("%s, with %s\n", p.green("valid"), plural(warns, "warning"))
+	default:
+		p.printf("%s: %s, %s\n", p.red("invalid"), plural(errs, "error"), plural(warns, "warning"))
+	}
 }

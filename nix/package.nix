@@ -22,7 +22,7 @@ buildGoModule (finalAttrs: {
 
   # Update after changing go.mod/go.sum: set to lib.fakeHash, build, and copy
   # the hash from the error.
-  vendorHash = "sha256-h0P8KXujkGUl88PGDlYjHAz/JJioGW5giubeRCek30g=";
+  vendorHash = "sha256-fvz0tUjsDxEvDxmeBdz7H9aRPQokaq6UkXoMoblhDWg=";
 
   subPackages = [ "cmd/bridgerr" ];
   env.CGO_ENABLED = "0";

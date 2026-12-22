@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -20,7 +22,7 @@ const (
 	maxInfoItems   = 24
 	maxInfoLabel   = 64
 	maxInfoValue   = 512
-	maxSecrets     = 10
+	maxSecrets     = sandbox.MaxSecrets
 	maxSecretBytes = 16 << 10
 	maxMessage     = 500
 	minSecretScan  = 6
@@ -41,9 +43,36 @@ type hookResult struct {
 	Warnings []string
 }
 
+// resultKeys lists what each hook can return.
+var resultKeys = map[string][]string{
+	sandbox.HookFind:     {"externalId", "state", "info"},
+	sandbox.HookRegister: {"externalId", "state", "info", "secrets"},
+	sandbox.HookUpdate:   {"externalId", "state", "info"},
+	sandbox.HookSuspend:  {"externalId", "state", "info"},
+	sandbox.HookResume:   {"message", "externalId", "state", "info", "secrets"},
+	sandbox.HookDelete:   {},
+	sandbox.HookStatus:   {"exists", "info"},
+	sandbox.HookAction:   {"message", "externalId", "state", "info", "secrets"},
+}
+
+// unknownKey is an error that reads as the end of "register() returned …".
+type unknownKey string
+
+func (e unknownKey) Error() string { return string(e) }
+
+// checkKeys reports the first key of obj that means nothing.
+func checkKeys[V any](obj map[string]V, known ...string) error {
+	if p := sandbox.UnknownKeys(slices.Collect(maps.Keys(obj)), known...); len(p) > 0 {
+		return unknownKey(p[0])
+	}
+	return nil
+}
+
+var errSecretInID = errors.New("externalId contains a value that was also returned as a secret; secrets are never stored")
+
 // parseResult validates the JSON a hook returned. A hook returning nothing
 // yields an empty result.
-func parseResult(raw json.RawMessage) (*hookResult, error) {
+func parseResult(hook string, raw json.RawMessage) (*hookResult, error) {
 	res := &hookResult{}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -52,6 +81,9 @@ func parseResult(raw json.RawMessage) (*hookResult, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &obj); err != nil {
 		return nil, errors.New("the hook must return an object (or nothing)")
+	}
+	if err := checkKeys(obj, resultKeys[hook]...); err != nil {
+		return nil, err
 	}
 
 	if v, ok := obj["externalId"]; ok && !isNull(v) {
@@ -103,6 +135,9 @@ func parseResult(raw json.RawMessage) (*hookResult, error) {
 			return nil, fmt.Errorf("at most %d secrets can be returned", maxSecrets)
 		}
 		for i, s := range list {
+			if err := checkKeys(s, "label", "value", "description"); err != nil {
+				return nil, fmt.Errorf("secrets[%d] has an %w", i, err)
+			}
 			label, _ := s["label"].(string)
 			value, okv := s["value"].(string)
 			if strings.TrimSpace(label) == "" || !okv || value == "" {
@@ -140,7 +175,7 @@ func parseResult(raw json.RawMessage) (*hookResult, error) {
 	if res.HasExternalID {
 		for _, s := range res.Secrets {
 			if len(s.Value) >= minSecretScan && strings.Contains(res.ExternalID, s.Value) {
-				return nil, errors.New("externalId contains a value that was also returned as a secret; secrets are never stored")
+				return nil, errSecretInID
 			}
 		}
 	}
@@ -212,15 +247,17 @@ func parseInfo(raw json.RawMessage) ([]store.InfoItem, error) {
 			}
 		}
 	case json.Delim('['):
-		for dec.More() {
-			var entry struct {
-				Label string `json:"label"`
-				Value any    `json:"value"`
-			}
-			if err := dec.Decode(&entry); err != nil {
+		for i := 0; dec.More(); i++ {
+			var entry map[string]any
+			err := dec.Decode(&entry)
+			label, ok := entry["label"].(string)
+			if err != nil || !ok {
 				return nil, errors.New("info must be an object or an array of { label, value }")
 			}
-			if err := add(entry.Label, entry.Value); err != nil {
+			if err := checkKeys(entry, "label", "value"); err != nil {
+				return nil, fmt.Errorf("info[%d] has an %w", i, err)
+			}
+			if err := add(label, entry["value"]); err != nil {
 				return nil, err
 			}
 		}
@@ -355,12 +392,31 @@ type ResultSummary struct {
 	// Warnings are problems bridgerr repairs instead of rejecting, e.g. a
 	// secret that also appeared in state.
 	Warnings []string
+
+	hook string
+	res  *hookResult
 }
 
-// CheckResult validates what a hook returned exactly as the engine does
-// before it stores anything.
+// Apply writes the result onto a link by the rules the engine follows:
+// register replaces the stored state, every other hook merges into it.
+func (r *ResultSummary) Apply(l *store.Link) { r.res.apply(l, r.hook == sandbox.HookRegister) }
+
+// CheckResult validates what a hook returned by the rules of the engine. The
+// engine is more forgiving in one place, see salvageResult.
 func CheckResult(hook string, raw json.RawMessage) (*ResultSummary, error) {
-	hr, err := parseResult(raw)
+	hr, err := checkResult(hook, raw)
+	if err != nil {
+		return nil, err
+	}
+	return &ResultSummary{
+		ExternalID: hr.ExternalID, State: hr.State, Info: hr.Info, Secrets: hr.Secrets,
+		Message: hr.Message, Exists: hr.Exists, Warnings: hr.Warnings,
+		hook: hook, res: hr,
+	}, nil
+}
+
+func checkResult(hook string, raw json.RawMessage) (*hookResult, error) {
+	hr, err := parseResult(hook, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -373,9 +429,51 @@ func CheckResult(hook string, raw json.RawMessage) (*ResultSummary, error) {
 		if hr.Exists == nil {
 			return nil, errors.New("exists (boolean) is required")
 		}
+	case sandbox.HookFind:
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !isNull(trimmed) && !hr.HasExternalID {
+			return nil, errors.New("externalId is required (return null when there is no match)")
+		}
 	}
-	return &ResultSummary{
-		ExternalID: hr.ExternalID, State: hr.State, Info: hr.Info, Secrets: hr.Secrets,
-		Message: hr.Message, Exists: hr.Exists, Warnings: hr.Warnings,
-	}, nil
+	return hr, nil
+}
+
+// salvageResult keeps the usable parts of a register result that was
+// rejected. It returns nil when the account cannot be identified, or when its
+// identifier contains a secret and must not be stored.
+func salvageResult(raw json.RawMessage) *hookResult {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return nil
+	}
+	parse := func(fields map[string]json.RawMessage) (*hookResult, error) {
+		b, err := json.Marshal(fields)
+		if err != nil {
+			return nil, err
+		}
+		return checkResult(sandbox.HookRegister, b)
+	}
+	keep := map[string]json.RawMessage{"externalId": obj["externalId"]}
+	if _, err := parse(keep); err != nil {
+		return nil
+	}
+	dropped := sandbox.UnknownKeys(slices.Collect(maps.Keys(obj)), resultKeys[sandbox.HookRegister]...)
+	for _, field := range []string{"secrets", "state", "info"} {
+		if _, ok := obj[field]; !ok {
+			continue
+		}
+		keep[field] = obj[field]
+		if _, err := parse(keep); err != nil {
+			if errors.Is(err, errSecretInID) {
+				return nil
+			}
+			delete(keep, field)
+			dropped = append(dropped, field+" was not stored: "+err.Error())
+		}
+	}
+	hr, err := parse(keep)
+	if err != nil {
+		return nil
+	}
+	hr.Warnings = append(hr.Warnings, dropped...)
+	return hr
 }

@@ -191,6 +191,21 @@ func (b *MemoryBackend) ReplaceUser(_ context.Context, id string, u scim.User) (
 	return b.withGroups(u), nil
 }
 
+// DeactivateUser sets Active to false.
+func (b *MemoryBackend) DeactivateUser(_ context.Context, id string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	u, ok := b.users[id]
+	if !ok {
+		return scim.ErrNotFound
+	}
+	if u.Active {
+		u.Active, u.Updated = false, b.tick()
+		b.users[id] = u
+	}
+	return nil
+}
+
 // DeleteUser removes the user and its group memberships.
 func (b *MemoryBackend) DeleteUser(_ context.Context, id string) error {
 	b.mu.Lock()

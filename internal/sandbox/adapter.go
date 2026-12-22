@@ -58,6 +58,8 @@ type Adapter struct {
 	Source  string
 	Hooks   []string
 	Actions []ActionDef
+	// Requires is nil when the script does not declare what it needs.
+	Requires *Requires
 }
 
 // Has reports whether the script exports the hook.
@@ -89,15 +91,24 @@ func (a *Adapter) Action(id string) *ActionDef {
 // LoadError reports why a script cannot be used. It carries every problem
 // found, not just the first.
 type LoadError struct {
-	Path     string
+	Path string
+	// Problems are sentences for the operator. One about a line of the script
+	// ends in its location and continues with the code frame on the lines
+	// below.
 	Problems []string
+	// Frame is that line, when there is one.
+	Frame *Frame
 }
 
-func (e *LoadError) Error() string {
-	if len(e.Problems) == 1 {
-		return e.Problems[0]
+func (e *LoadError) Error() string { return strings.Join(e.Problems, "\n") }
+
+// Summary is the error on a single line, for the server log.
+func (e *LoadError) Summary() string {
+	short := make([]string, len(e.Problems))
+	for i, p := range e.Problems {
+		short[i], _, _ = strings.Cut(p, "\n")
 	}
-	return strings.Join(e.Problems, "; ")
+	return strings.Join(short, "; ")
 }
 
 var (
@@ -125,41 +136,53 @@ func (rt *Runtime) ParseAdapter(ctx context.Context, path, src string) (*Adapter
 	out := rt.Run(ctx, &Invocation{ScriptName: a.Name, Source: src, Hook: HookDescribe})
 	if out.Err != nil {
 		msg := out.Err.Error()
-		if out.Err.Kind == KindLoad {
-			if loc := firstFrame(out.Err.Stack); loc != "" {
-				msg += " (" + loc + ")"
-			}
+		if f := out.Err.Frame; f != nil {
+			msg += " (" + f.Location() + ")\n" + f.Excerpt()
 		}
-		return nil, &LoadError{Path: path, Problems: []string{msg}}
+		for c := out.Err.Cause; c != nil; c = c.Cause {
+			msg += "\ncaused by " + c.Error()
+		}
+		return nil, &LoadError{Path: path, Problems: []string{msg}, Frame: out.Err.Frame}
 	}
 
 	var d struct {
+		Keys     []string `json:"keys"`
 		Hooks    []string `json:"hooks"`
 		Problems []string `json:"problems"`
 		Actions  []struct {
-			ID          string `json:"id"`
-			Label       any    `json:"label"`
-			Description any    `json:"description"`
-			Confirm     any    `json:"confirm"`
-			Dangerous   any    `json:"dangerous"`
-			Inputs      any    `json:"inputs"`
-			HasRun      bool   `json:"hasRun"`
+			ID          string   `json:"id"`
+			Keys        []string `json:"keys"`
+			Label       any      `json:"label"`
+			Description any      `json:"description"`
+			Confirm     any      `json:"confirm"`
+			Dangerous   any      `json:"dangerous"`
+			Inputs      any      `json:"inputs"`
+			HasRun      bool     `json:"hasRun"`
 		} `json:"actions"`
+		Requires json.RawMessage `json:"requires"`
 	}
 	if err := json.Unmarshal(out.Result, &d); err != nil {
 		return nil, &LoadError{Path: path, Problems: []string{"cannot inspect script exports"}}
 	}
 	problems := append([]string(nil), d.Problems...)
+	for _, p := range UnknownKeys(d.Keys, "requires", "actions", HookOptions, HookFind, HookRegister, HookUpdate, HookSuspend, HookResume, HookDelete, HookStatus) {
+		problems = append(problems, "the adapter has an "+p)
+	}
 	a.Hooks = d.Hooks
 	if !a.Has(HookRegister) {
 		problems = append(problems, "script must export a register(ctx) function")
 	}
+	requires, errs := parseRequires(d.Requires)
+	a.Requires, problems = requires, append(problems, errs...)
 
 	for _, ra := range d.Actions {
 		p := "actions." + ra.ID
 		if !actionIDRe.MatchString(ra.ID) {
 			problems = append(problems, fmt.Sprintf("%s: action ids must match [a-z0-9][a-z0-9_-]*", p))
 			continue
+		}
+		for _, e := range UnknownKeys(ra.Keys, "label", "description", "confirm", "dangerous", "inputs", "run") {
+			problems = append(problems, p+": "+e)
 		}
 		def := ActionDef{ID: ra.ID, Inputs: []InputField{}}
 		label, ok := ra.Label.(string)
@@ -217,21 +240,6 @@ func (rt *Runtime) ParseAdapter(ctx context.Context, path, src string) (*Adapter
 	return a, nil
 }
 
-// firstFrame returns the first "file:line:col" location of a stack trace.
-func firstFrame(stack string) string {
-	for _, line := range strings.Split(stack, "\n") {
-		line = strings.TrimSpace(line)
-		line = strings.TrimPrefix(line, "at ")
-		if i := strings.LastIndex(line, "("); i >= 0 && strings.HasSuffix(line, ")") {
-			line = line[i+1 : len(line)-1]
-		}
-		if line != "" && !strings.HasPrefix(line, "bridgerr:") {
-			return line
-		}
-	}
-	return ""
-}
-
 func optString(v any) (*string, error) {
 	switch x := v.(type) {
 	case nil:
@@ -250,11 +258,12 @@ func parseInput(raw any) (*InputField, []string) {
 	if !ok {
 		return nil, []string{"must be an object"}
 	}
-	var errs []string
+	errs := UnknownKeys(sortedKeys(m), "name", "label", "type", "description", "placeholder", "required", "default", "options",
+		"minLength", "maxLength", "pattern", "min", "max")
 	f := &InputField{Type: "text"}
 	name, _ := m["name"].(string)
 	if !inputNameRe.MatchString(name) {
-		return nil, []string{"name must be an identifier ([A-Za-z_][A-Za-z0-9_]*)"}
+		return nil, append(errs, "name must be an identifier ([A-Za-z_][A-Za-z0-9_]*)")
 	}
 	f.Name = name
 	if label, ok := m["label"].(string); ok && strings.TrimSpace(label) != "" {
@@ -334,6 +343,9 @@ func parseInput(raw any) (*InputField, []string) {
 			case string:
 				f.Options = append(f.Options, SelectOption{Value: x, Label: x})
 			case map[string]any:
+				for _, e := range UnknownKeys(sortedKeys(x), "value", "label") {
+					errs = append(errs, "options[]: "+e)
+				}
 				val, ok := x["value"].(string)
 				if !ok {
 					errs = append(errs, "options[].value must be a string")

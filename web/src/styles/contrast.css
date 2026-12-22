@@ -1,0 +1,75 @@
+/* High contrast: the system replaces every background and drops every shadow, so whatever
+   is drawn with one of them needs a border here. The people pages have theirs in people.css. */
+@layer components {
+  @media (forced-colors: active) {
+    .btn,
+    .chip,
+    .count,
+    .callout,
+    .skeleton,
+    .segmented,
+    .sheet,
+    .dialog,
+    .drawer,
+    .popup,
+    .toast,
+    .page > :is(section, ul, ol, div, form, dl):not(.page-head, .bare) {
+      border: 1px solid;
+    }
+    .btn[data-variant="primary"],
+    .btn[data-variant="danger"] {
+      border-width: 3px;
+    }
+    .btn:disabled,
+    .btn[aria-disabled="true"],
+    .btn[data-disabled] {
+      border-color: GrayText;
+      color: GrayText;
+      opacity: 1;
+    }
+    .popup-item[data-highlighted],
+    .segmented-item[data-checked] {
+      background: Highlight;
+      color: HighlightText;
+      forced-color-adjust: none;
+    }
+    .segmented-indicator {
+      display: none;
+    }
+    /* The system leaves the colour of an svg alone, and utilities come after this layer. */
+    svg[class*="text-"] {
+      color: inherit !important;
+    }
+    .spinner {
+      border-color: GrayText;
+      border-top-color: Highlight;
+      forced-color-adjust: none;
+    }
+    .checkbox[data-checked] {
+      border-width: 3px;
+    }
+
+    /* The home screen: solid, dashed or thick frames instead of plates and rings. */
+    .tile::after {
+      border: 2px solid CanvasText;
+    }
+    .app[data-status="suspended"] .tile::after {
+      border: 2px dotted GrayText;
+    }
+    .app[data-status="error"] .tile::after {
+      border: 6px double CanvasText;
+    }
+    .app[aria-current="true"] .tile {
+      outline: 4px solid Highlight;
+      outline-offset: 4px;
+    }
+    .app:focus-visible .tile {
+      outline: 4px solid CanvasText;
+      outline-offset: 9px;
+    }
+    .drawer-handle {
+      forced-color-adjust: none;
+      background: linear-gradient(CanvasText, CanvasText) center / 2.5rem 5px no-repeat;
+    }
+  }
+}

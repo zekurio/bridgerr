@@ -2,14 +2,6 @@
 
 export type LinkStatus = "unlinked" | "active" | "suspended" | "out_of_sync" | "error";
 
-export const LINK_STATUSES: readonly LinkStatus[] = [
-  "unlinked",
-  "active",
-  "suspended",
-  "out_of_sync",
-  "error",
-];
-
 export interface InfoItem {
   label: string;
   value: string;
@@ -85,11 +77,17 @@ export interface ServiceView {
   url: string | null;
   provision: "manual" | "auto";
   status: LinkStatus;
+  /** False when the adapter did not load: nothing can be done until an admin fixes it. */
+  available: boolean;
   has_access: boolean;
   external_id: string | null;
   info: InfoItem[];
   last_synced_at: string | null;
   status_message: string | null;
+  /** When the account will be deleted because access ended. Null when it won't be. */
+  delete_at: string | null;
+  /** Trying again gives the same answer; only an administrator can help. */
+  needs_admin: boolean;
   can: {
     activate: boolean;
     sync: boolean;
@@ -102,6 +100,8 @@ export interface OperationResult {
   service: ServiceView;
   message: string | null;
   secrets: Secret[];
+  /** Tells the server which secrets to forget once the person saved them. */
+  secrets_id: string | null;
 }
 
 export type ActionInputValue = string | number | boolean | null;
@@ -111,7 +111,30 @@ export interface ActionRequest {
 }
 
 export interface PendingSecrets {
-  items: { service_id: string; service_name: string; secrets: Secret[] }[];
+  items: {
+    service_id: string;
+    service_name: string;
+    secrets: Secret[];
+    secrets_id: string | null;
+  }[];
+}
+
+/** What the sign-in page may know before there is a session. */
+export interface Hello {
+  idp_name: string;
+}
+
+export type HistoryBy = "you" | "admin" | "identity" | "sign_in" | "system";
+
+export interface HistoryEntry {
+  ts: string;
+  event: string;
+  outcome: "ok" | "error";
+  by: HistoryBy;
+}
+
+export interface History {
+  entries: HistoryEntry[];
 }
 
 // ---- Admin ----------------------------------------------------------------
@@ -122,7 +145,11 @@ export interface AdminOverview {
   attention: number;
   services: number;
   scim_enabled: boolean;
+  /** Groups come from the sign-in, so bridgerr learns about a change only then. */
+  groups_at_sign_in: boolean;
   last_scim_push_at: string | null;
+  last_sweep_at: string | null;
+  next_sweep_at: string | null;
 }
 
 export interface AdminUserList {
@@ -133,6 +160,8 @@ export interface AdminUser {
   sub: string;
   username: string;
   email: string;
+  /** Whether the identity provider vouches for the address. */
+  email_verified: boolean;
   name: string;
   groups: string[];
   active: boolean;
@@ -157,6 +186,12 @@ export interface OptionsDiffEntry {
   new: unknown;
 }
 
+/**
+ * "unfinished": the setup was cut off, so the app may have an account that bridgerr
+ * doesn't know. The other names are the hook that failed; "missing" is what status said.
+ */
+export type LinkErrorKind = "register" | "unfinished" | "update" | "revoke" | "delete" | "resume" | "missing";
+
 export interface AdminLink {
   user_sub: string;
   username: string;
@@ -175,6 +210,12 @@ export interface AdminLink {
   options_diff: OptionsDiffEntry[];
   last_synced_at: string | null;
   last_error: string;
+  /** Which step failed. Also set while a suspended account couldn't be resumed. */
+  error_kind: LinkErrorKind | null;
+  /** When the account will be deleted because access ended. Null when it won't be. */
+  delete_at: string | null;
+  /** Set by "Check everything now" when it left the account alone. */
+  message: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -191,6 +232,17 @@ export interface AdoptRequest {
   state?: Record<string, unknown>;
 }
 
+/** What the adapter's find(ctx) hook says about a person without a link. */
+export interface AdoptCandidate {
+  supported: boolean;
+  candidate: {
+    external_id: string;
+    state: Record<string, unknown> | null;
+    info: InfoItem[];
+  } | null;
+  taken_by: { sub: string; username: string } | null;
+}
+
 export interface AdminServiceList {
   services: AdminService[];
 }
@@ -204,11 +256,16 @@ export interface AdminService {
   script: string;
   provision: "manual" | "auto";
   on_revoke: "suspend" | "delete" | "ignore";
+  /** With "delete": how long an account is only suspended before that. 0 is at once. */
+  delete_after_ms: number | null;
   access_groups: string[];
-  connections: string[];
+  /** What the script calls a connection, and which one it is. */
+  connections: { alias: string; connection: string }[];
   hooks: string[];
   actions: ActionDef[];
   load_error: string | null;
+  has_find: boolean;
+  hook_stats: { runs: number; errors: number; p50_ms: number | null }; // last 7 days
   counts: Record<LinkStatus, number>;
 }
 
@@ -221,6 +278,15 @@ export interface ConnectionView {
   type: "postgres" | "sqlite" | "http";
   target: string;
   services: string[];
+  last_check: LastCheck | null; // null: never checked
+}
+
+export interface LastCheck {
+  ok: boolean;
+  latency_ms: number;
+  /** With `ok`, a warning: it answered, but perhaps not to these credentials. */
+  error: string | null;
+  checked_at: string;
 }
 
 export interface ConnectionCheck {
@@ -258,7 +324,7 @@ export interface AuditQuery {
   before?: number;
   service?: string;
   user?: string;
-  event?: string;
+  event?: string; // a whole name, or the start of one and "*"
   outcome?: AuditOutcome;
   actor_type?: AuditActorType;
 }

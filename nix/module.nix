@@ -41,6 +41,14 @@ let
     )
   );
 
+  # A file that systemd reads on the machine. As a Nix path it would be copied
+  # into the world-readable store together with its secrets.
+  runtimeFileType =
+    types.addCheck types.str (s: lib.hasPrefix "/" s && !lib.hasPrefix "${builtins.storeDir}/" s)
+    // {
+      description = "absolute path outside the Nix store, as a string";
+    };
+
   # Drop nulls so unset typed options fall back to bridgerr's own defaults.
   filterNulls =
     v:
@@ -96,6 +104,23 @@ let
     let
       s = cfg.settings;
       isInline = v: builtins.isString v || (builtins.isAttrs v && v ? value);
+      # The names `bridgerr validate` looks for: a user name in a header or a
+      # login is no secret.
+      isCredential =
+        name: builtins.match ".*(authorization|cookie|key|token|secret|pass).*" (lib.toLower name) != null;
+      loginSecrets =
+        path: v:
+        lib.concatLists (
+          lib.mapAttrsToList (
+            name: field:
+            if builtins.isAttrs field && builtins.attrNames field == [ "value" ] then
+              [ "${path}.${name}" ]
+            else if builtins.isAttrs field then
+              loginSecrets "${path}.${name}" field
+            else
+              lib.optional (builtins.isString field && isCredential name) "${path}.${name}"
+          ) v
+        );
       conns = s.connections or { };
       connSecrets = lib.concatLists (
         lib.mapAttrsToList (
@@ -104,8 +129,10 @@ let
           ++ lib.optional (isInline (c.bearer_token or null)) "connections.${name}.bearer_token"
           ++ lib.optional (isInline (c.basic_auth.password or null)) "connections.${name}.basic_auth.password"
           ++ lib.mapAttrsToList (h: _: "connections.${name}.headers.${h}") (
-            lib.filterAttrs (_: isInline) (c.headers or { })
+            lib.filterAttrs (h: v: isCredential h && isInline v) (c.headers or { })
           )
+          ++ loginSecrets "connections.${name}.login.json" (c.login.json or { })
+          ++ loginSecrets "connections.${name}.login.form" (c.login.form or { })
         ) (lib.filterAttrs (_: builtins.isAttrs) conns)
       );
       keySecrets = lib.concatLists (
@@ -200,10 +227,19 @@ let
           default = null;
           description = "What happens to the app account when a user loses access.";
         };
+        delete_after = mkOption {
+          type = types.nullOr (types.either types.ints.unsigned types.str);
+          default = null;
+          example = "30d";
+          description = ''
+            With `on_revoke = "delete"`: how long the account is only suspended
+            before it is deleted. bridgerr's default is `7d`; `0` deletes at once.
+          '';
+        };
         settings = mkOption {
           type = yaml.type;
           default = { };
-          description = "Non-secret, service-specific settings; the script reads them as `ctx.service.settings`.";
+          description = "Non-secret, service-specific settings; the script reads them as `ctx.settings`.";
         };
         keys = mkOption {
           type = types.attrsOf secretType;
@@ -362,7 +398,8 @@ in
       default = null;
       description = ''
         Use this config file instead of generating one from
-        {option}`settings` and {option}`services`.
+        {option}`settings` and {option}`services`. Give the path as a string.
+        A Nix path is copied into the world-readable store, secrets included.
       '';
     };
 
@@ -381,12 +418,13 @@ in
     };
 
     environmentFile = mkOption {
-      type = types.nullOr types.path;
+      type = types.nullOr runtimeFileType;
       default = null;
       example = "/run/secrets/bridgerr.env";
       description = ''
         File with `NAME=value` lines loaded into the service environment
         (`EnvironmentFile=`), for secrets referenced as `{ env = "NAME"; }`.
+        A string: a Nix path would put the secrets into the store.
       '';
     };
 
@@ -505,11 +543,18 @@ in
       message = "services.bridgerr.services.${id}: set either script or scriptText, not both.";
     }) cfg.services;
 
-    warnings = lib.optional (cfg.configFile == null && inlineSecrets != [ ]) ''
-      services.bridgerr: inline secrets in ${lib.concatStringsSep ", " inlineSecrets}; they end
-      up world-readable in the Nix store. Use { credential = "…"; } with
-      services.bridgerr.credentials, or { file = "…"; } / { env = "…"; }.
-    '';
+    warnings =
+      lib.optional (builtins.isPath cfg.configFile) ''
+        services.bridgerr.configFile is a Nix path, so the file is copied into the
+        world-readable Nix store. If it has secrets in it, give its path on the
+        machine as a string: configFile = "/etc/…/config.yaml". If it has none, put
+        the path in a string, "''${./config.yaml}", to turn this warning off.
+      ''
+      ++ lib.optional (cfg.configFile == null && inlineSecrets != [ ]) ''
+        services.bridgerr: inline secrets in ${lib.concatStringsSep ", " inlineSecrets}; they end
+        up world-readable in the Nix store. Use { credential = "…"; } with
+        services.bridgerr.credentials, or { file = "…"; } / { env = "…"; }.
+      '';
 
     environment.etc."bridgerr/config.yaml".source = configFile;
     environment.systemPackages = [ cfg.package ];
@@ -530,23 +575,41 @@ in
     systemd.services.bridgerr = {
       description = "bridgerr account portal and SCIM bridge";
       wantedBy = [ "multi-user.target" ];
-      wants = [ "network-online.target" ];
-      after = [ "network-online.target" ];
+      wants = [
+        "network-online.target"
+        "time-sync.target"
+      ];
+      # delete_after counts from a stored time, so a wrong clock deletes too early.
+      after = [
+        "network-online.target"
+        "time-sync.target"
+      ];
       restartTriggers = [ configFile ];
       # Restart on failure, but give up on a config that keeps failing
       # validation instead of looping forever.
       startLimitIntervalSec = 300;
       startLimitBurst = 5;
 
-      environment.BRIDGERR_CONFIG = configPath;
+      environment = {
+        BRIDGERR_CONFIG = configPath;
+        # Collect garbage before MemoryMax= is reached instead of dying at it.
+        GOMEMLIMIT = lib.mkDefault "700MiB";
+      };
 
       serviceConfig = {
         Type = "simple";
         ExecStartPre = "${lib.getExe cfg.package} validate --config ${configPath}${lib.optionalString cfg.validateConnections " --connections"}";
         ExecStart = "${lib.getExe cfg.package} serve --config ${configPath} --log-level ${cfg.logLevel} --log-format ${cfg.logFormat}";
+        # Reads the adapter scripts again; changed YAML needs a restart.
+        ExecReload = "${lib.getExe' pkgs.coreutils "kill"} -HUP $MAINPID";
         Restart = "on-failure";
         RestartSec = "5s";
         TimeoutStopSec = "30s";
+        # Running out of memory must not take the machine along. Eight hooks
+        # that fill the default runtime.memory_limit next to the largest
+        # password hash peak at 800 MiB. Raise this and GOMEMLIMIT together
+        # with that setting.
+        MemoryMax = lib.mkDefault "1G";
 
         StateDirectory = "bridgerr";
         StateDirectoryMode = "0700";

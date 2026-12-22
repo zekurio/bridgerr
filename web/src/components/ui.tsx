@@ -6,69 +6,53 @@ import { linkClick } from "../lib/router";
 import type { LinkStatus } from "../api/types";
 import { initial, isEmoji, STATUS_LABEL } from "../lib/format";
 import { absoluteTime, relativeTime } from "../lib/time";
-import { IconAlert, IconCheck, IconPause, IconSyncOff, IconUnlinked } from "./icons";
+import { AuditRef } from "./AuditRef";
+import { IconAlert } from "./icons";
+import { StatusGlyph } from "./Mark";
 
-export function StatusIcon(props: { status: LinkStatus }) {
+/** A link's state in words, with who caused it where that matters. */
+export function stateLabel(status: LinkStatus, held = false): string {
+  if (!held) return STATUS_LABEL[status];
+  if (status === "unlinked") return "Blocked by an admin";
+  return status === "suspended" ? "Suspended by an admin" : STATUS_LABEL[status];
+}
+
+/** A link's state: its drawing and its name. */
+export function StatusBadge(props: { status: LinkStatus; held?: boolean }) {
   return (
-    <Switch>
-      <Match when={props.status === "active"}>
-        <IconCheck />
-      </Match>
-      <Match when={props.status === "suspended"}>
-        <IconPause />
-      </Match>
-      <Match when={props.status === "out_of_sync"}>
-        <IconSyncOff />
-      </Match>
-      <Match when={props.status === "error"}>
-        <IconAlert />
-      </Match>
-      <Match when={props.status === "unlinked"}>
-        <IconUnlinked />
+    <span class="status" data-status={props.status}>
+      <StatusGlyph status={props.status} />
+      <span>{stateLabel(props.status, props.held)}</span>
+    </span>
+  );
+}
+
+function IconContent(props: { icon: string | null; name: string }) {
+  const [broken, setBroken] = createSignal(false);
+  return (
+    <Switch fallback={<span>{initial(props.name)}</span>}>
+      <Match when={props.icon && isEmoji(props.icon) && props.icon}>{(icon) => <span>{icon()}</span>}</Match>
+      <Match when={props.icon && !broken() && props.icon}>
+        {(src) => <img src={src()} alt="" onError={() => setBroken(true)} />}
       </Match>
     </Switch>
   );
 }
 
-export function StatusBadge(props: { status: LinkStatus; held?: boolean }) {
+/** The app on your home screen. styles/portal.css draws the state around it. */
+export function ServiceTile(props: { icon: string | null; name: string }) {
   return (
-    <span class="status" data-status={props.status}>
-      <StatusIcon status={props.status} />
-      {STATUS_LABEL[props.status]}
-      <Show when={props.held}>
-        <span class="font-normal opacity-80">(held)</span>
-      </Show>
+    <span class="tile" aria-hidden="true">
+      <IconContent icon={props.icon} name={props.name} />
     </span>
   );
 }
 
+/** A small app icon for lists and headings. */
 export function ServiceIcon(props: { icon: string | null; name: string; size?: "sm" | "md" }) {
-  const [broken, setBroken] = createSignal(false);
-  const box = () =>
-    props.size === "sm" ? "size-7 text-base rounded-md" : "size-10 text-xl rounded-lg";
   return (
-    <span
-      class={[
-        "grid flex-none place-items-center overflow-hidden border border-line bg-surface-2 font-semibold text-ink-2 select-none",
-        box(),
-      ]}
-      aria-hidden="true"
-    >
-      <Switch fallback={<span class="text-[0.8em]">{initial(props.name)}</span>}>
-        <Match when={props.icon && isEmoji(props.icon) && props.icon}>
-          {(icon) => <span class="leading-none">{icon()}</span>}
-        </Match>
-        <Match when={props.icon && !broken() && props.icon}>
-          {(src) => (
-            <img
-              src={src()}
-              alt=""
-              class="size-full object-contain p-1"
-              onError={() => setBroken(true)}
-            />
-          )}
-        </Match>
-      </Switch>
+    <span class="app-icon" data-size={props.size} aria-hidden="true">
+      <IconContent icon={props.icon} name={props.name} />
     </span>
   );
 }
@@ -105,7 +89,12 @@ export function ErrorState(props: { error: unknown; onRetry?: () => unknown; tit
         <p class="m-0 text-ink-2">
           {errorMessage(props.error)}
           <Show when={props.error instanceof ApiError && props.error.auditId}>
-            {(id) => <span class="text-ink-3"> (audit #{id()})</span>}
+            {(id) => (
+              <>
+                {" "}
+                (<AuditRef id={id()} />)
+              </>
+            )}
           </Show>
         </p>
       </div>
@@ -122,10 +111,10 @@ export function ErrorState(props: { error: unknown; onRetry?: () => unknown; tit
 
 export function Empty(props: { title: string; children?: JSX.Element }) {
   return (
-    <div class="panel border-dashed px-6 py-10 text-center">
-      <p class="m-0 text-base font-semibold">{props.title}</p>
+    <div>
+      <p class="m-0 text-2xl font-bold tracking-[-0.03em]">{props.title}</p>
       <Show when={props.children}>
-        <div class="mx-auto mt-1 max-w-prose text-ink-2">{props.children}</div>
+        <div class="mt-1 max-w-[60ch] text-ink-2">{props.children}</div>
       </Show>
     </div>
   );
@@ -133,13 +122,11 @@ export function Empty(props: { title: string; children?: JSX.Element }) {
 
 export function PageHeader(props: { title: string; children?: JSX.Element; aside?: JSX.Element }) {
   return (
-    <div class="mb-5 flex flex-wrap items-end justify-between gap-3">
+    <div class="page-head">
       <div class="min-w-0">
-        <h1 class="m-0 text-[1.375rem] leading-tight font-[650] tracking-[-0.015em]">
-          {props.title}
-        </h1>
+        <h1>{props.title}</h1>
         <Show when={props.children}>
-          <p class="m-0 mt-1 max-w-[70ch] text-ink-2">{props.children}</p>
+          <p>{props.children}</p>
         </Show>
       </div>
       <Show when={props.aside}>
@@ -152,9 +139,7 @@ export function PageHeader(props: { title: string; children?: JSX.Element; aside
 export function SectionTitle(props: { children: JSX.Element; aside?: JSX.Element; id?: string }) {
   return (
     <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-      <h2 id={props.id} class="m-0 text-[0.9375rem] font-[650] tracking-[-0.01em]">
-        {props.children}
-      </h2>
+      <h2 id={props.id}>{props.children}</h2>
       <Show when={props.aside}>
         <div class="flex flex-wrap items-center gap-2">{props.aside}</div>
       </Show>
@@ -166,17 +151,26 @@ export function Mono(props: { children: JSX.Element; class?: string }) {
   return <code class={["mono break-all text-ink", props.class]}>{props.children}</code>;
 }
 
-export function NotAuthorised() {
+/** A page with nothing on it but a sentence and the way back. */
+export function DeadEnd(props: { title: string; children: JSX.Element }) {
   return (
-    <div class="panel mx-auto mt-6 max-w-lg p-6">
-      <h1 class="m-0 text-lg font-[650]">Administrators only</h1>
-      <p class="m-0 mt-1.5 text-ink-2">
-        This page is for members of bridgerr's admin groups. Your account isn't in one of them.
-      </p>
-      <a href="/" onClick={linkClick} class="btn mt-4">
-        Go to my services
-      </a>
+    <div class="page-head">
+      <div>
+        <h1 class="max-w-[14ch]">{props.title}</h1>
+        <p>{props.children}</p>
+        <a href="/" onClick={linkClick} class="btn mt-6">
+          Go to your apps
+        </a>
+      </div>
     </div>
   );
 }
 
+export function NotAuthorised() {
+  return (
+    <DeadEnd title="This page is for administrators">
+      Your groups don't include one of bridgerr's admin groups. If they should, ask whoever runs it
+      to add you.
+    </DeadEnd>
+  );
+}

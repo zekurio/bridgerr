@@ -1,0 +1,102 @@
+# The homelab `bridgerr dev --demo` shows. Every app and person is made up.
+# {{ORIGIN}} and {{APPS}} are filled in when the demo starts.
+
+server:
+  base_url: {{ORIGIN}}
+oidc: # replaced by the built-in provider
+  name: Front Gate
+  issuer: {{ORIGIN}}/dev/idp
+  client_id: bridgerr
+scim:
+  enabled: true
+  token: { file: scim-token }
+
+admin_groups: [admins]
+# Memberships follow the persona picked on the sign-in page.
+groups_source: oidc
+
+connections:
+  lanternbox_db: { type: sqlite, path: data/lanternbox.db }
+  pagemoth_db: { type: sqlite, path: data/pagemoth.db }
+  thistlenote_db: { type: sqlite, path: data/thistlenote.db }
+  kettlewick_db: { type: sqlite, path: data/kettlewick.db }
+  oxbow_db: { type: sqlite, path: data/oxbow.db }
+  burrowfile_api:
+    type: http
+    base_url: {{APPS}}/burrowfile/api
+    bearer_token: { file: burrowfile-token }
+  gullwire_api:
+    type: http
+    base_url: {{APPS}}/gullwire
+    timeout: 5s
+
+services:
+  lanternbox:
+    name: Lanternbox
+    description: Films and series from the box under the stairs
+    icon: {{ORIGIN}}/dev/icons/lanternbox.svg
+    url: https://lanternbox.home.example
+    connections: { db: lanternbox_db }
+    access: { groups: [family, friends] }
+    settings: { hash_cost: 4 }
+
+  burrowfile:
+    name: Burrowfile
+    description: Shared folders, photos and backups
+    icon: "🗂️"
+    url: https://files.home.example
+    connections: { api: burrowfile_api }
+    access: { groups: [family] }
+    provision: auto
+    settings: { quota_gb: 200 }
+
+  pagemoth:
+    name: Pagemoth
+    description: The household library, with sync to e-readers
+    icon: "📚"
+    url: https://books.home.example
+    connections: { db: pagemoth_db }
+    access: { groups: [family, friends] }
+    on_revoke: delete
+    delete_after: 0
+
+  thistlenote:
+    name: Thistlenote
+    description: Notes and checklists
+    url: https://notes.home.example
+    connections: { db: thistlenote_db }
+    access: { groups: [family, makers] }
+
+  kettlewick:
+    name: Kettlewick
+    description: Recipes, meal plans and the shopping list
+    icon: "🍲"
+    url: https://kitchen.home.example
+    connections: { db: kettlewick_db }
+    access: { groups: [family] }
+    settings: { hash_cost: 4 }
+
+  gullwire:
+    name: Gullwire
+    description: Group chat
+    icon: "📡"
+    url: https://chat.home.example
+    connections: { api: gullwire_api }
+    access: { groups: [family, makers] }
+    on_revoke: ignore
+
+  marlpit:
+    name: Marlpit
+    description: The block building server
+    icon: "⛏️"
+    access: { groups: [friends, makers] }
+
+  oxbow:
+    name: Oxbow Radio
+    description: Music streaming and the kitchen playlist
+    icon: {{ORIGIN}}/dev/icons/this-icon-is-missing.svg
+    url: https://radio.home.example
+    connections: { db: oxbow_db }
+    access: { groups: [makers] }
+    on_revoke: delete
+    delete_after: 30d

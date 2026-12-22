@@ -1,0 +1,247 @@
+@layer components {
+  /* Popups (menu / select content) */
+  .popup {
+    min-width: 11rem;
+    padding: 0.5rem;
+    border: 0;
+    border-radius: 1.5rem;
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--shadow-pop);
+    margin: 0;
+    max-height: var(--available-height, 24rem);
+    overflow: auto;
+    transition:
+      opacity 120ms,
+      scale 120ms;
+    transform-origin: var(--transform-origin, top);
+  }
+  .popup[data-starting-style],
+  .popup[data-ending-style] {
+    opacity: 0;
+    scale: 0.97;
+  }
+  .popup-item {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0.4rem 0.9rem;
+    border-radius: 1rem;
+    cursor: default;
+    user-select: none;
+    outline: none;
+  }
+  .popup-item[data-highlighted] {
+    background: var(--sunken);
+    box-shadow: inset 0 0 0 2px var(--focus);
+  }
+  .popup-item[data-destructive] {
+    color: var(--danger);
+  }
+  .popup-item[data-destructive][data-highlighted] {
+    background: var(--danger-soft);
+  }
+  .popup-item[data-disabled] {
+    opacity: 0.45;
+  }
+  .popup-item svg {
+    width: 1rem;
+    height: 1rem;
+    flex: none;
+  }
+  .popup-sep {
+    height: 1px;
+    background: var(--line);
+    margin: 0.5rem 0.9rem;
+  }
+
+  /* Dialogs */
+  .dialog-backdrop {
+    position: fixed;
+    inset: 0;
+    background: var(--backdrop);
+    transition: opacity 150ms;
+  }
+  .dialog-backdrop[data-starting-style],
+  .dialog-backdrop[data-ending-style] {
+    opacity: 0;
+  }
+  .dialog {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    width: min(34rem, calc(100vw - 1.5rem));
+    height: fit-content;
+    max-height: calc(100dvh - 2rem);
+    overflow: auto;
+    overscroll-behavior: contain;
+    border: 0;
+    border-radius: 2.25rem;
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--shadow-pop);
+    padding: 2rem;
+    transition:
+      opacity 150ms,
+      scale 220ms var(--ease-land);
+  }
+  .dialog:focus-visible {
+    outline: none;
+  }
+  .dialog[data-size="wide"] {
+    width: min(46rem, calc(100vw - 1.5rem));
+  }
+  .dialog[data-starting-style],
+  .dialog[data-ending-style] {
+    opacity: 0;
+    scale: 0.96;
+  }
+  .dialog-title {
+    margin: 0;
+    font-size: 1.875rem;
+    font-weight: 700;
+    line-height: 1.05;
+    letter-spacing: -0.035em;
+  }
+  .dialog-desc {
+    margin: 0.5rem 0 0;
+    color: var(--ink-2);
+  }
+  /* The buttons stay in view when a form is taller than the screen. */
+  .dialog-actions {
+    --pad: 2rem;
+    position: sticky;
+    z-index: 2;
+    bottom: calc(-1 * var(--pad));
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin: 0.25rem calc(-1 * var(--pad)) calc(-1 * var(--pad));
+    padding: 0.75rem var(--pad) var(--pad);
+    background: var(--surface);
+  }
+
+  @media (max-width: 40rem) {
+    .dialog {
+      padding: 1.25rem;
+    }
+    .dialog-actions {
+      --pad: 1.25rem;
+    }
+  }
+
+  /* The chosen app on a narrow screen. */
+  .drawer {
+    width: 100%;
+    max-height: calc(100dvh - 3rem);
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: 2.25rem 2.25rem 0 0;
+    background: var(--surface);
+    color: var(--ink);
+  }
+  .drawer:focus-visible {
+    outline: none;
+  }
+  .drawer-backdrop {
+    background: var(--backdrop);
+  }
+
+  /* Toasts: oxblood on blush, so they never look like part of the page. On a phone they
+     come from the top, because the buttons of the drawer are at the bottom. */
+  .toast-region {
+    --dir: -1;
+    position: fixed;
+    inset-inline-end: 1rem;
+    bottom: 1rem;
+    width: min(24rem, calc(100vw - 2rem));
+    height: var(--toast-front-height);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    overflow: visible;
+  }
+  .toast-region[data-side="top"] {
+    --dir: 1;
+    top: 1rem;
+    bottom: auto;
+  }
+  .toast-region[data-expanded] {
+    height: calc(var(--toast-stack-height) + (var(--toast-count) - 1) * 8px);
+  }
+  .toast {
+    --y: calc(var(--dir) * var(--toast-index) * 8px);
+    position: absolute;
+    inset-inline: 0;
+    inset-block: auto 0;
+    z-index: calc(100 - var(--toast-index));
+    overflow: hidden;
+    height: var(--toast-height);
+    translate: var(--toast-swipe-x, 0px) calc(var(--y) + var(--toast-swipe-y, 0px));
+    scale: calc(1 - var(--toast-index) * 0.04);
+    transition-property: translate, scale, opacity, height;
+    transition-duration: 300ms;
+    transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+    user-select: none;
+    --ink: light-dark(#ffffff, #2c0c18);
+    --accent: var(--ink);
+    --ink-2: light-dark(#f3c9c5, #6f3042);
+    --danger: light-dark(#ffb3ac, #b01020);
+    --btn-hover: light-dark(#6b1a35, #f3c9c5);
+    border: 0;
+    border-radius: 1.5rem;
+    background: light-dark(#4a0e22, #fbdcd7);
+    color: var(--ink);
+    box-shadow: var(--shadow-pop);
+  }
+  [data-side="top"] > .toast {
+    inset-block: 0 auto;
+  }
+  .toast:not([data-front], [data-expanded]) {
+    height: var(--toast-front-height);
+  }
+  .toast[data-expanded] {
+    --y: calc(var(--dir) * (var(--toast-offset) + var(--toast-index) * 8px));
+    scale: 1;
+  }
+  .toast[data-starting-style] {
+    transition: none;
+  }
+  .toast[data-starting-style][data-front] {
+    --y: calc(var(--dir) * -110%);
+  }
+  .toast:is([data-starting-style]:not([data-front]), [data-ending-style]) {
+    opacity: 0;
+  }
+  .toast[data-swiping] {
+    transition: none;
+  }
+  .toast:not([data-type="success"]) [data-show="success"],
+  .toast:not([data-type="error"]) [data-show="error"],
+  .toast:not([data-type="default"], [data-type="info"]) [data-show="info"] {
+    display: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .toast {
+      transition-property: opacity;
+    }
+  }
+}
+@layer components {
+  /* Only to drag with a finger. The keyboard has the Close button. */
+  .drawer-handle {
+    display: block;
+    width: 5.5rem;
+    height: 1.75rem;
+    margin-inline: auto;
+    padding: 0;
+    border: 0;
+    background:
+      linear-gradient(var(--ghost), var(--ghost)) center / 2.5rem 5px no-repeat;
+    cursor: grab;
+  }
+}

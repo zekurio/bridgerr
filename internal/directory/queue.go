@@ -26,11 +26,14 @@ type Queue struct {
 	timer   *time.Timer
 	stopped bool
 
-	// runMu keeps batches from overlapping; Flush and Stop wait on it.
-	runMu sync.Mutex
+	// running is held for reading by every batch; Flush and Stop wait for it.
+	// Batches may overlap: one that waits for a hanging app must not keep a
+	// later deactivation from reaching the others.
+	running sync.RWMutex
 }
 
-// NewQueue creates a queue that calls run with the sorted subs of a batch.
+// NewQueue creates a queue that calls run with the sorted subs of a batch. run
+// may be called again before it has returned.
 func NewQueue(quiet, max time.Duration, run func(subs []string)) *Queue {
 	if max < quiet {
 		max = quiet
@@ -88,8 +91,8 @@ func (q *Queue) take() []string {
 }
 
 func (q *Queue) fire() {
-	q.runMu.Lock()
-	defer q.runMu.Unlock()
+	q.running.RLock()
+	defer q.running.RUnlock()
 	if subs := q.take(); len(subs) > 0 {
 		q.run(subs)
 	}
@@ -98,6 +101,8 @@ func (q *Queue) fire() {
 // Flush reconciles everything queued so far and waits for it.
 func (q *Queue) Flush() {
 	q.fire()
+	q.running.Lock()
+	defer q.running.Unlock()
 }
 
 // Stop flushes the queue and rejects further work.
@@ -108,5 +113,5 @@ func (q *Queue) Stop() {
 		q.timer.Stop()
 	}
 	q.mu.Unlock()
-	q.fire()
+	q.Flush()
 }

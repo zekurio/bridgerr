@@ -92,6 +92,9 @@
         {
           package = self.packages.${pkgs.stdenv.hostPlatform.system}.bridgerr;
           module-eval = import ./nix/tests/eval.nix { inherit self pkgs; };
+          adapters = pkgs.callPackage ./nix/tests/adapters.nix {
+            inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) bridgerr;
+          };
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           vm = import ./nix/tests/vm.nix { inherit self pkgs; };

@@ -1,174 +1,129 @@
 import { Button } from "@ui-sdk/solid/button";
-import { createSignal, For, Match, Show, Switch } from "solid-js";
-import { api, ApiError, errorMessage } from "../api/client";
-import type { ConnectionCheck } from "../api/types";
-import { IconAlert, IconCheck } from "../components/icons";
-import { Empty, ErrorState, Loading, Mono, NotAuthorised, PageHeader } from "../components/ui";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { api } from "../api/client";
+import type { AdminService, ConnectionView } from "../api/types";
+import { ConnectionRow } from "../components/ConnectionRow";
+import { Loaded } from "../components/Loaded";
+import { Empty, Mono, PageHeader } from "../components/ui";
+import { createChecks } from "../lib/checks";
+import { plural } from "../lib/format";
 import { createQuery } from "../lib/query";
-
-type CheckState =
-  | { status: "running" }
-  | { status: "done"; result: ConnectionCheck; at: number }
-  | { status: "failed"; message: string };
-
-const TYPE_LABEL = { postgres: "PostgreSQL", sqlite: "SQLite", http: "HTTP" } as const;
+import { linkClick } from "../lib/router";
+import { aliasesOf } from "../lib/services";
+import { createTitle } from "../lib/title";
 
 export function AdminConnections() {
-  const conns = createQuery(() => api.admin.connections());
-  const [checks, setChecks] = createSignal<Record<string, CheckState>>({});
-  const err = () => {
-    const s = conns.state();
-    return s.status === "error" ? s : null;
-  };
+  const connections = createQuery(() => api.admin.connections());
+  const services = createQuery(() => api.admin.services());
+  const checks = createChecks(connections);
+  const [said, setSaid] = createSignal("");
+  createTitle(() => "Connections");
 
-  const running = new Set<string>(); // plain: signal reads lag writes until flush
-  const check = async (name: string) => {
-    if (running.has(name)) return;
-    running.add(name);
-    setChecks((c) => ({ ...c, [name]: { status: "running" } }));
-    try {
-      const result = await api.admin.checkConnection(name);
-      setChecks((c) => ({ ...c, [name]: { status: "done", result, at: Date.now() } }));
-    } catch (e) {
-      setChecks((c) => ({ ...c, [name]: { status: "failed", message: errorMessage(e) } }));
-    } finally {
-      running.delete(name);
-    }
+  const list = () => connections.data()?.connections ?? [];
+  // What failed comes first. The order is that of the first look, so that a check moves nothing.
+  const order = createMemo<string[]>((last) => {
+    if (last?.length) return last;
+    const failed = (c: ConnectionView) => (c.last_check?.ok === false ? 0 : 1);
+    return [...list()].sort((a, b) => failed(a) - failed(b)).map((c) => c.name);
+  });
+  const ordered = () => [...list()].sort((a, b) => order().indexOf(a.name) - order().indexOf(b.name));
+  const title = () => {
+    const failed = list().filter((c) => c.last_check?.ok === false);
+    if (failed.length > 1) return `${failed.length} connections failed their check`;
+    return failed[0] ? `${failed[0].name} failed its check` : "Connections";
   };
 
   const checkAll = async () => {
-    const list = conns.data()?.connections ?? [];
-    await Promise.all(list.map((c) => check(c.name)));
+    setSaid("");
+    const results = await Promise.all(list().map((c) => checks.run(c.name)));
+    const good = results.filter((r) => r?.ok).length;
+    setSaid(
+      good === results.length
+        ? "All connections are reachable."
+        : `${good} of ${plural(results.length, "connection")} are reachable.`,
+    );
   };
 
-  const anyRunning = () => Object.values(checks()).some((c) => c.status === "running");
-
   return (
-    <Show
-      when={!(err()?.error instanceof ApiError && (err()!.error as ApiError).status === 403)}
-      fallback={<NotAuthorised />}
-    >
+    <>
       <PageHeader
-        title="Connections"
+        title={title()}
         aside={
-          <Button
-            class="btn"
-            data-variant="primary"
-            disabled={!conns.data() || anyRunning()}
-            onClick={checkAll}
-          >
-            <Show when={anyRunning()}>
-              <span class="spinner" aria-hidden="true" />
-            </Show>
-            Check all
-          </Button>
+          <Show when={list().length > 0}>
+            <Button
+              class="btn"
+              data-variant="primary"
+              pendingAnnouncement="Checking all connections"
+              onClick={checkAll}
+            >
+              {(s) => (
+                <>
+                  <Show when={s.pending}>
+                    <span class="spinner" aria-hidden="true" />
+                  </Show>
+                  Check all
+                </>
+              )}
+            </Button>
+          </Show>
         }
       >
-        Databases and APIs that service scripts reach. A check opens the connection and runs a
-        trivial request.
+        The databases and APIs your scripts use. A check connects once and changes nothing.
       </PageHeader>
-      <Switch>
-        <Match when={conns.state().status === "loading"}>
-          <Loading rows={3} />
-        </Match>
-        <Match when={err()}>
-          {(s) => <ErrorState error={s().error} onRetry={() => conns.reload()} />}
-        </Match>
-        <Match when={conns.data()}>
-          {(d) => (
-            <Show
-              when={d().connections.length > 0}
-              fallback={<Empty title="No connections configured" />}
-            >
-              <div class="panel overflow-x-auto">
-                <table class="w-full min-w-[44rem] border-collapse">
-                  <thead>
-                    <tr class="border-b border-line bg-surface-2 text-[0.8125rem] text-ink-2">
-                      <th scope="col" class="px-4 py-2 text-start font-semibold">Name</th>
-                      <th scope="col" class="px-4 py-2 text-start font-semibold">Target</th>
-                      <th scope="col" class="px-4 py-2 text-start font-semibold">Used by</th>
-                      <th scope="col" class="w-[30%] px-4 py-2 text-start font-semibold">Result</th>
-                      <th scope="col" class="px-4 py-2"><span class="sr-only">Check</span></th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-line">
-                    <For each={d().connections} keyed={(c) => c.name}>
-                      {(c) => (
-                        <tr class="align-top">
-                          <th scope="row" class="px-4 py-3 text-start font-normal">
-                            <Mono class="font-semibold">{c().name}</Mono>
-                            <div class="text-[0.8125rem] text-ink-3">{TYPE_LABEL[c().type]}</div>
-                          </th>
-                          <td class="px-4 py-3">
-                            <Mono class="text-ink-2">{c().target}</Mono>
-                          </td>
-                          <td class="px-4 py-3">
-                            <For each={c().services} fallback={<span class="text-ink-3">Nothing</span>}>
-                              {(s) => <span class="chip me-1">{s}</span>}
-                            </For>
-                          </td>
-                          <td class="px-4 py-3 text-[0.8125rem]" aria-live="polite">
-                            <CheckResult state={checks()[c().name]} />
-                          </td>
-                          <td class="px-4 py-3 text-end">
-                            <Button
-                              class="btn"
-                              data-size="sm"
-                              disabled={checks()[c().name]?.status === "running"}
-                              onClick={() => check(c().name)}
-                              aria-label={`Check ${c().name}`}
-                            >
-                              Check
-                            </Button>
-                          </td>
-                        </tr>
-                      )}
-                    </For>
-                  </tbody>
-                </table>
-              </div>
-            </Show>
-          )}
-        </Match>
-      </Switch>
-    </Show>
+      <p class="sr-only" role="status">
+        {said()}
+      </p>
+      <Loaded query={connections} label="Loading connections" rows={4}>
+        {(data) => (
+          <Show
+            when={data().connections.length > 0}
+            fallback={
+              <Empty title="No connections yet">
+                Scripts reach databases and APIs only through <code>connections</code> in the
+                configuration.
+              </Empty>
+            }
+          >
+            <h2 class="sr-only">All connections</h2>
+            <ul class="rows">
+              <For each={ordered()} keyed={(c) => c.name}>
+                {(c) => (
+                  <ConnectionRow connection={c()} checks={checks}>
+                    <UsedBy connection={c()} services={services.data()?.services ?? []} />
+                  </ConnectionRow>
+                )}
+              </For>
+            </ul>
+          </Show>
+        )}
+      </Loaded>
+    </>
   );
 }
 
-function CheckResult(props: { state: CheckState | undefined }) {
+function UsedBy(props: { connection: ConnectionView; services: AdminService[] }) {
+  const service = (id: string) => props.services.find((s) => s.id === id);
   return (
-    <Switch fallback={<span class="text-ink-3">Not checked</span>}>
-      <Match when={props.state?.status === "running"}>
-        <span class="inline-flex items-center gap-2 text-ink-2">
-          <span class="spinner" aria-hidden="true" /> Checking…
-        </span>
-      </Match>
-      <Match when={props.state?.status === "failed" && props.state}>
-        {(s) => (
-          <span class="text-danger">
-            Couldn't run the check: {(s() as { message: string }).message}
-          </span>
+    <Show when={props.connection.services.length > 0} fallback="No service uses it">
+      Used by{" "}
+      <For each={props.connection.services}>
+        {(id, i) => (
+          <>
+            {i() > 0 ? ", " : ""}
+            <a class="link" href={`/admin/services/${encodeURIComponent(id)}`} onClick={linkClick}>
+              {service(id)?.name ?? id}
+            </a>
+            <For each={aliasesOf(service(id), props.connection.name)}>
+              {(alias, n) => (
+                <>
+                  {n() > 0 ? " and " : " as "}
+                  <Mono>{alias}</Mono>
+                </>
+              )}
+            </For>
+          </>
         )}
-      </Match>
-      <Match when={props.state?.status === "done" && props.state}>
-        {(s) => {
-          const r = () => (s() as { result: ConnectionCheck }).result;
-          return (
-            <div class="grid gap-1">
-              <span class="inline-flex flex-wrap items-center gap-2">
-                <span class="status" data-status={r().ok ? "active" : "error"}>
-                  {r().ok ? <IconCheck /> : <IconAlert />}
-                  {r().ok ? "Reachable" : "Failed"}
-                </span>
-                <span class="tnum text-ink-3">{r().latency_ms} ms</span>
-              </span>
-              <Show when={r().error}>
-                <Mono class="text-danger">{r().error}</Mono>
-              </Show>
-            </div>
-          );
-        }}
-      </Match>
-    </Switch>
+      </For>
+    </Show>
   );
 }

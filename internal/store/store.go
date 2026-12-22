@@ -44,17 +44,19 @@ const (
 
 // User is an identity mirrored from the IdP, keyed by the immutable OIDC sub.
 type User struct {
-	Sub        string
-	Username   string
-	Email      string
-	Name       string
-	GivenName  string
-	FamilyName string
+	Sub      string
+	Username string
+	Email    string
+	// EmailVerified reports that the IdP vouches for Email.
+	EmailVerified bool
+	Name          string
+	GivenName     string
+	FamilyName    string
 	// Groups are the effective groups used for access decisions. They are
 	// derived from ClaimGroups or from SCIM memberships, see GroupsSource.
 	Groups []string
-	// ClaimGroups are the groups of the last OIDC login; nil when no login
-	// ever carried a groups claim.
+	// ClaimGroups are the groups of the last OIDC login, none when it carried
+	// no groups claim. nil before the first login.
 	ClaimGroups []string
 	Active      bool
 	Claims      map[string]any
@@ -62,6 +64,9 @@ type User struct {
 	// when the user never arrived over SCIM.
 	SCIM   *SCIMAttrs
 	Source string
+	// GuessedName marks a Username that the IdP did not give as one, such as a
+	// nickname. It is not stored; MutateUser reads it, see claimUsername.
+	GuessedName bool
 	// DeletedAt is set when the IdP deleted the user but links remain.
 	DeletedAt   *time.Time
 	LastLoginAt *time.Time
@@ -71,6 +76,40 @@ type User struct {
 
 // Deleted reports whether the IdP removed the user.
 func (u *User) Deleted() bool { return u.DeletedAt != nil }
+
+// VerifiedClaim reads the email_verified claim, which some IdPs send as a
+// string. known is false when there is none.
+func VerifiedClaim(claims map[string]any) (verified, known bool) {
+	switch v := claims["email_verified"].(type) {
+	case bool:
+		return v, true
+	case string:
+		return v == "true", v == "true" || v == "false"
+	}
+	return false, false
+}
+
+// VerifiedByClaims says what a sign-in with this address means for
+// EmailVerified. An IdP that never sends the claim says nothing, so what it
+// pushed over SCIM still counts for the same address. Call it before Email
+// changes.
+func (u *User) VerifiedByClaims(email string, claims map[string]any) bool {
+	if verified, known := VerifiedClaim(claims); known {
+		return verified
+	}
+	return u.EmailVerified && u.Email == email
+}
+
+// VerifiedByPush says what a SCIM push of this address means for
+// EmailVerified. SCIM has no attribute for it, so the push counts as verified,
+// unless the last sign-in said the opposite about the same address.
+func (u *User) VerifiedByPush(email string) bool {
+	verified, known := VerifiedClaim(u.Claims)
+	if known && u.Claims["email"] == email {
+		return verified
+	}
+	return email != ""
+}
 
 // Usable reports whether the user may hold active accounts.
 func (u *User) Usable() bool { return u.Active && u.DeletedAt == nil }
@@ -99,12 +138,16 @@ type Link struct {
 	ServiceID string
 	Status    string
 	// Held marks a suspension ordered by an admin; it is never auto-resumed.
+	// It outlives the account: a held link without one keeps its owner from
+	// setting up another.
 	Held       bool
 	ExternalID string
 	// State is non-secret adapter state.
 	State map[string]any
 	Info  []InfoItem
-	// OptionsHash / LastOptions describe the options last applied successfully.
+	// OptionsHash / LastOptions describe the options last applied
+	// successfully. The hash is empty while an update runs and after it
+	// failed: the app may hold some of the old values and some of the new.
 	OptionsHash string
 	LastOptions json.RawMessage
 	// DesiredHash / DesiredOptions describe what the IdP wants when that
@@ -113,9 +156,19 @@ type Link struct {
 	DesiredOptions json.RawMessage
 	LastSyncedAt   *time.Time
 	LastError      string
-	// ErrorKind says which step failed: register, update, revoke, resume or
-	// missing (the app account is gone). Empty when there is no error.
+	// UserError is what the script wrote for the account's owner, when it was
+	// a UserError that led to LastError. Empty for every other error.
+	UserError string
+	// ErrorKind says which step failed, see the engine's ErrKind constants.
+	// Empty when there is no error.
 	ErrorKind string
+	// ResumeDue is set when the app account was, or may have been, suspended
+	// and nothing else on the link says so: while it is gone, and when access
+	// came back after a suspend() or delete() that failed.
+	ResumeDue bool
+	// RevokedAt is when bridgerr noticed that access had ended, for an account
+	// that is deleted some time after that. Nil for every other account.
+	RevokedAt *time.Time
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -143,10 +196,12 @@ type LogLine struct {
 
 // AuditEntry records one event.
 type AuditEntry struct {
-	ID         int64
-	TS         time.Time
-	ActorType  string // user | scim | admin | system
-	Actor      string
+	ID        int64
+	TS        time.Time
+	ActorType string // user | scim | admin | system
+	Actor     string
+	// Cause is set when the actor only gave the occasion, see engine.Actor.
+	Cause      string
 	UserSub    string
 	Username   string // resolved on read
 	ServiceID  string
@@ -162,6 +217,27 @@ type Store struct {
 	db *sql.DB
 	// groupsSource is one of the Groups* constants.
 	groupsSource atomic.Value
+	// clock replaces time.Now when set, see SetClock.
+	clock atomic.Pointer[func() time.Time]
+}
+
+// Now is the time every record is stamped with, in UTC. The engine reads it
+// too, so that a link and its audit entry never disagree.
+func (s *Store) Now() time.Time {
+	if c := s.clock.Load(); c != nil {
+		return (*c)().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// SetClock replaces the clock; nil restores the real one. Tests use it to
+// let retries and sessions expire, `bridgerr dev` to replay a history.
+func (s *Store) SetClock(now func() time.Time) {
+	if now == nil {
+		s.clock.Store(nil)
+		return
+	}
+	s.clock.Store(&now)
 }
 
 // Where a user's effective groups come from.
@@ -222,13 +298,32 @@ func (s *Store) SCIMGroupsAuthoritative(ctx context.Context) (bool, error) {
 	return s.scimGroupsAuthoritative(ctx, s.db)
 }
 
-const schemaVersion = 1
+const schemaVersion = 4
+
+// upgrades holds, by schema version, what turns a database of the version
+// before into one of that version. New databases get all of it from schema.
+var upgrades = map[int]string{
+	2: `ALTER TABLE links ADD COLUMN user_error TEXT NOT NULL DEFAULT '';
+	    ALTER TABLE audit_log ADD COLUMN cause TEXT NOT NULL DEFAULT '';`,
+	3: `ALTER TABLE links ADD COLUMN resume_due INTEGER NOT NULL DEFAULT 0;
+	    ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0;
+	    -- What VerifiedByClaims and VerifiedByPush would have said.
+	    UPDATE users SET email_verified = CASE WHEN json_extract(claims, '$.email') = email
+	    	THEN COALESCE(json_extract(claims, '$.email_verified'), json_extract(scim, '$.email') = email, 0) IN (1, 'true')
+	    	ELSE COALESCE(json_extract(scim, '$.email') = email, 0) END
+	    WHERE email <> '';`,
+	4: `ALTER TABLE links ADD COLUMN revoked_at TEXT;
+	    -- A failed delete() has its own kind now.
+	    UPDATE links SET error_kind = 'delete' WHERE error_kind = 'revoke' AND (last_error LIKE 'access revoked, but delete()%'
+	    	OR last_error LIKE 'user deactivated, but delete()%' OR last_error LIKE 'user deleted, but delete()%');`,
+}
 
 const schema = `
 CREATE TABLE IF NOT EXISTS users (
 	sub           TEXT PRIMARY KEY,
 	username      TEXT NOT NULL DEFAULT '',
 	email         TEXT NOT NULL DEFAULT '',
+	email_verified INTEGER NOT NULL DEFAULT 0,
 	name          TEXT NOT NULL DEFAULT '',
 	given_name    TEXT NOT NULL DEFAULT '',
 	family_name   TEXT NOT NULL DEFAULT '',
@@ -275,18 +370,31 @@ CREATE TABLE IF NOT EXISTS links (
 	last_synced_at  TEXT,
 	last_error      TEXT NOT NULL DEFAULT '',
 	error_kind      TEXT NOT NULL DEFAULT '',
+	user_error      TEXT NOT NULL DEFAULT '',
+	resume_due      INTEGER NOT NULL DEFAULT 0,
+	revoked_at      TEXT,
 	created_at      TEXT NOT NULL,
 	updated_at      TEXT NOT NULL,
 	PRIMARY KEY (user_sub, service_id)
 );
 CREATE INDEX IF NOT EXISTS links_status ON links(status);
 CREATE INDEX IF NOT EXISTS links_service ON links(service_id);
+CREATE INDEX IF NOT EXISTS links_external ON links(service_id, external_id);
+
+-- Registrations that have started and not been recorded yet.
+CREATE TABLE IF NOT EXISTS registering (
+	user_sub   TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE,
+	service_id TEXT NOT NULL,
+	started_at TEXT NOT NULL,
+	PRIMARY KEY (user_sub, service_id)
+);
 
 CREATE TABLE IF NOT EXISTS audit_log (
 	id          INTEGER PRIMARY KEY AUTOINCREMENT,
 	ts          TEXT NOT NULL,
 	actor_type  TEXT NOT NULL,
 	actor       TEXT NOT NULL DEFAULT '',
+	cause       TEXT NOT NULL DEFAULT '',
 	user_sub    TEXT NOT NULL DEFAULT '',
 	service_id  TEXT NOT NULL DEFAULT '',
 	event       TEXT NOT NULL,
@@ -297,6 +405,9 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 CREATE INDEX IF NOT EXISTS audit_user ON audit_log(user_sub);
 CREATE INDEX IF NOT EXISTS audit_service ON audit_log(service_id);
+CREATE INDEX IF NOT EXISTS audit_user_service ON audit_log(user_sub, service_id);
+CREATE INDEX IF NOT EXISTS audit_service_ts ON audit_log(service_id, ts);
+CREATE INDEX IF NOT EXISTS audit_ts ON audit_log(ts);
 
 CREATE TABLE IF NOT EXISTS sessions (
 	id_hash    TEXT PRIMARY KEY,
@@ -316,7 +427,9 @@ CREATE TABLE IF NOT EXISTS meta (
 func Open(path string) (*Store, error) {
 	var dsn string
 	if path == ":memory:" {
-		dsn = "file::memory:?cache=shared"
+		// Private to its one connection, which stays open, see below. With a
+		// shared cache two stores in a process would be one database.
+		dsn = "file::memory:"
 	} else {
 		dsn = "file:" + (&url.URL{Path: path}).EscapedPath()
 	}
@@ -349,11 +462,20 @@ func (s *Store) migrate() error {
 	if v > schemaVersion {
 		return fmt.Errorf("database schema version %d is newer than this binary supports (%d)", v, schemaVersion)
 	}
-	if _, err := s.db.Exec(schema); err != nil {
+	// All or nothing: an upgrade that stopped half way could not be repeated.
+	return s.inTx(context.Background(), func(tx *sql.Tx) error {
+		// Version 0 is an empty file.
+		for next := v + 1; v > 0 && next <= schemaVersion; next++ {
+			if _, err := tx.Exec(upgrades[next]); err != nil {
+				return fmt.Errorf("upgrade to schema version %d: %w", next, err)
+			}
+		}
+		if _, err := tx.Exec(schema); err != nil {
+			return err
+		}
+		_, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion))
 		return err
-	}
-	_, err := s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion))
-	return err
+	})
 }
 
 // Close closes the database.
@@ -446,7 +568,7 @@ func (s *Store) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 // users
 // ---------------------------------------------------------------------------
 
-const userCols = `sub, username, email, name, given_name, family_name, groups, claim_groups, active, claims, scim, source, deleted_at, last_login_at, created_at, updated_at`
+const userCols = `sub, username, email, email_verified, name, given_name, family_name, groups, claim_groups, active, claims, scim, source, deleted_at, last_login_at, created_at, updated_at`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var (
@@ -457,7 +579,7 @@ func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 		deleted, login    sql.NullString
 		created, updated  string
 	)
-	if err := row.Scan(&u.Sub, &u.Username, &u.Email, &u.Name, &u.GivenName, &u.FamilyName, &groups, &claimGroups, &active, &claims, &scim, &u.Source, &deleted, &login, &created, &updated); err != nil {
+	if err := row.Scan(&u.Sub, &u.Username, &u.Email, &u.EmailVerified, &u.Name, &u.GivenName, &u.FamilyName, &groups, &claimGroups, &active, &claims, &scim, &u.Source, &deleted, &login, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -526,8 +648,8 @@ func (s *Store) ListUsers(ctx context.Context, includeDeleted bool) ([]*User, er
 	return out, rows.Err()
 }
 
-func putUser(ctx context.Context, q queryer, u *User) error {
-	now := time.Now().UTC()
+func (s *Store) putUser(ctx context.Context, q queryer, u *User) error {
+	now := s.Now()
 	if u.CreatedAt.IsZero() {
 		u.CreatedAt = now
 	}
@@ -548,15 +670,15 @@ func putUser(ctx context.Context, q queryer, u *User) error {
 		scim = mustJSON(u.SCIM)
 	}
 	_, err := q.ExecContext(ctx, `
-		INSERT INTO users (`+userCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		INSERT INTO users (`+userCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(sub) DO UPDATE SET
-			username=excluded.username, email=excluded.email, name=excluded.name,
+			username=excluded.username, email=excluded.email, email_verified=excluded.email_verified, name=excluded.name,
 			given_name=excluded.given_name, family_name=excluded.family_name,
 			groups=excluded.groups, claim_groups=excluded.claim_groups,
 			active=excluded.active, claims=excluded.claims, scim=excluded.scim,
 			source=excluded.source, deleted_at=excluded.deleted_at,
 			last_login_at=excluded.last_login_at, updated_at=excluded.updated_at`,
-		u.Sub, u.Username, u.Email, u.Name, u.GivenName, u.FamilyName, mustJSON(u.Groups), claimGroups, boolInt(u.Active),
+		u.Sub, u.Username, u.Email, boolInt(u.EmailVerified), u.Name, u.GivenName, u.FamilyName, mustJSON(u.Groups), claimGroups, boolInt(u.Active),
 		mustJSON(u.Claims), scim, u.Source, fmtTimePtr(u.DeletedAt), fmtTimePtr(u.LastLoginAt), fmtTime(u.CreatedAt), fmtTime(u.UpdatedAt))
 	return err
 }
@@ -567,15 +689,20 @@ func (s *Store) PutUser(ctx context.Context, u *User) error {
 	if u.Sub == "" {
 		return errors.New("store: user without sub")
 	}
-	return putUser(ctx, s.db, u)
+	return s.putUser(ctx, s.db, u)
 }
 
 // MutateUser applies fn to the user and stores the result in a single
 // transaction, then re-derives the effective groups (fn's changes to Groups
 // are therefore only kept while no group source applies). When the user
 // does not exist, fn receives a blank user and exists=false; returning
-// ErrNotFound from fn aborts without creating one. changed reports whether
-// the effective groups differ from before.
+// ErrNotFound from fn aborts without creating one. The blank user has a
+// DeletedAt when the IdP deleted that person a short while ago. changed
+// reports whether the effective groups differ from before.
+//
+// A write that would give the user somebody else's username is refused with a
+// *UsernameTakenError, see claimUsername, and a name nobody could use with
+// ErrUsernameInvalid.
 func (s *Store) MutateUser(ctx context.Context, sub string, fn func(u *User, exists bool) error) (u *User, groupsChanged bool, err error) {
 	if sub == "" {
 		return nil, false, errors.New("store: user without sub")
@@ -585,15 +712,32 @@ func (s *Store) MutateUser(ctx context.Context, sub string, fn func(u *User, exi
 		exists := err == nil
 		if errors.Is(err, ErrNotFound) {
 			cur = &User{Sub: sub, Groups: []string{}, Claims: map[string]any{}}
+			if cur.DeletedAt, err = deletedLately(ctx, tx, sub); err != nil {
+				return err
+			}
 		} else if err != nil {
 			return err
 		}
 		before := mustJSON(NormalizeGroups(cur.Groups))
+		live, was := exists && !cur.Deleted(), cur.Username
 		if err := fn(cur, exists); err != nil {
 			return err
 		}
 		cur.Sub = sub
-		if err := putUser(ctx, tx, cur); err != nil {
+		// Only a new claim to a name is checked. Two rows from before this
+		// rule may share one, and what the IdP says about them, for example
+		// that one is deactivated, must still be stored.
+		if !cur.Deleted() && (!live || cur.Username != was) {
+			if err := checkUsername(cur.Username); err != nil {
+				return err
+			}
+			if !live || usernameKey(cur.Username) != usernameKey(was) {
+				if err := s.claimUsername(ctx, tx, cur); err != nil {
+					return err
+				}
+			}
+		}
+		if err := s.putUser(ctx, tx, cur); err != nil {
 			return err
 		}
 		if _, err := s.recomputeGroups(ctx, tx, []string{sub}); err != nil {
@@ -609,14 +753,6 @@ func (s *Store) MutateUser(ctx context.Context, sub string, fn func(u *User, exi
 		return nil, false, err
 	}
 	return u, groupsChanged, nil
-}
-
-// UsernameTaken reports whether a live user other than exceptSub already
-// has the username (compared case-insensitively).
-func (s *Store) UsernameTaken(ctx context.Context, username, exceptSub string) (bool, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE lower(username) = lower(?) AND sub <> ? AND deleted_at IS NULL`, username, exceptSub).Scan(&n)
-	return n > 0, err
 }
 
 // RecomputeAllGroups re-derives every user's effective groups, e.g. after
@@ -650,11 +786,37 @@ func allSubs(ctx context.Context, q queryer) ([]string, error) {
 	return subs, rows.Err()
 }
 
-// DeleteUser removes the user row together with links, sessions and group
-// memberships.
-func (s *Store) DeleteUser(ctx context.Context, sub string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE sub = ?`, sub)
-	return err
+// metaDeleted precedes the sub of a user whose tombstone is gone. A sign-in
+// from before the deletion may still arrive and must not create them again.
+const metaDeleted = "deleted:"
+
+// deletionMemory has to outlast a sign-in.
+const deletionMemory = time.Hour
+
+func deletedLately(ctx context.Context, q queryer, sub string) (*time.Time, error) {
+	var at sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, metaDeleted+sub).Scan(&at)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	return parseTimePtr(at), nil
+}
+
+// DeleteTombstone removes a user the IdP deleted, unless the IdP has restored
+// them in the meantime or something still needs the row: a link, or the note
+// about a registration nobody knows the outcome of.
+func (s *Store) DeleteTombstone(ctx context.Context, sub string) error {
+	const gone = ` FROM users WHERE sub = ? AND deleted_at IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM links WHERE user_sub = users.sub)
+		AND NOT EXISTS (SELECT 1 FROM registering WHERE user_sub = users.sub)`
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO meta (key, value) SELECT ? || sub, deleted_at`+gone+`
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value`, metaDeleted, sub); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE`+gone, sub)
+		return err
+	})
 }
 
 func boolInt(b bool) int {
@@ -807,17 +969,14 @@ func (s *Store) recomputeGroups(ctx context.Context, tx *sql.Tx, subs []string) 
 			if err := rows.Err(); err != nil {
 				return nil, err
 			}
-		} else {
-			if !claim.Valid {
-				continue
-			}
+		} else if claim.Valid {
 			_ = json.Unmarshal([]byte(claim.String), &names)
 		}
 		next := mustJSON(NormalizeGroups(names))
 		if cur == next {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE users SET groups = ?, updated_at = ? WHERE sub = ?`, next, fmtTime(time.Now()), sub); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET groups = ?, updated_at = ? WHERE sub = ?`, next, fmtTime(s.Now()), sub); err != nil {
 			return nil, err
 		}
 		changed = append(changed, sub)
@@ -888,7 +1047,7 @@ func (s *Store) CreateGroup(ctx context.Context, g *Group) (changed []string, er
 		if n > 0 {
 			return ErrConflict
 		}
-		now := time.Now().UTC()
+		now := s.Now()
 		g.CreatedAt, g.UpdatedAt = now, now
 		if _, err := tx.ExecContext(ctx, `INSERT INTO scim_groups (id, external_id, display_name, created_at, updated_at) VALUES (?,?,?,?,?)`,
 			g.ID, g.ExternalID, g.DisplayName, fmtTime(now), fmtTime(now)); err != nil {
@@ -935,7 +1094,7 @@ func (s *Store) ReplaceGroup(ctx context.Context, g *Group) (changed []string, e
 				return ErrConflict
 			}
 		}
-		now := time.Now().UTC()
+		now := s.Now()
 		g.CreatedAt, g.UpdatedAt = cur.CreatedAt, now
 		if _, err := tx.ExecContext(ctx, `UPDATE scim_groups SET external_id = ?, display_name = ?, updated_at = ? WHERE id = ?`,
 			g.ExternalID, g.DisplayName, fmtTime(now), g.ID); err != nil {
@@ -985,7 +1144,7 @@ func (s *Store) RemoveUserFromGroups(ctx context.Context, sub string) error {
 // links
 // ---------------------------------------------------------------------------
 
-const linkCols = `user_sub, service_id, status, held, external_id, adapter_state, info, options_hash, last_options, desired_hash, desired_options, last_synced_at, last_error, error_kind, created_at, updated_at`
+const linkCols = `user_sub, service_id, status, held, external_id, adapter_state, info, options_hash, last_options, desired_hash, desired_options, last_synced_at, last_error, error_kind, user_error, resume_due, revoked_at, created_at, updated_at`
 
 func scanLink(row interface{ Scan(...any) error }) (*Link, error) {
 	var (
@@ -993,10 +1152,10 @@ func scanLink(row interface{ Scan(...any) error }) (*Link, error) {
 		held             int
 		state, info      string
 		lastOpt, desOpt  sql.NullString
-		synced           sql.NullString
+		synced, revoked  sql.NullString
 		created, updated string
 	)
-	if err := row.Scan(&l.UserSub, &l.ServiceID, &l.Status, &held, &l.ExternalID, &state, &info, &l.OptionsHash, &lastOpt, &l.DesiredHash, &desOpt, &synced, &l.LastError, &l.ErrorKind, &created, &updated); err != nil {
+	if err := row.Scan(&l.UserSub, &l.ServiceID, &l.Status, &held, &l.ExternalID, &state, &info, &l.OptionsHash, &lastOpt, &l.DesiredHash, &desOpt, &synced, &l.LastError, &l.ErrorKind, &l.UserError, &l.ResumeDue, &revoked, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -1017,7 +1176,7 @@ func scanLink(row interface{ Scan(...any) error }) (*Link, error) {
 	if desOpt.Valid && desOpt.String != "" {
 		l.DesiredOptions = json.RawMessage(desOpt.String)
 	}
-	l.LastSyncedAt = parseTimePtr(synced)
+	l.LastSyncedAt, l.RevokedAt = parseTimePtr(synced), parseTimePtr(revoked)
 	l.CreatedAt, l.UpdatedAt = parseTime(created), parseTime(updated)
 	return &l, nil
 }
@@ -1027,9 +1186,10 @@ func (s *Store) GetLink(ctx context.Context, sub, service string) (*Link, error)
 	return scanLink(s.db.QueryRowContext(ctx, `SELECT `+linkCols+` FROM links WHERE user_sub = ? AND service_id = ?`, sub, service))
 }
 
-// PutLink inserts or replaces a link.
+// PutLink inserts or replaces a link. It returns ErrConflict when that would
+// give the link an app account that is linked to somebody else.
 func (s *Store) PutLink(ctx context.Context, l *Link) error {
-	now := time.Now().UTC()
+	now := s.Now()
 	if l.CreatedAt.IsZero() {
 		l.CreatedAt = now
 	}
@@ -1040,19 +1200,88 @@ func (s *Store) PutLink(ctx context.Context, l *Link) error {
 	if l.Info == nil {
 		l.Info = []InfoItem{}
 	}
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO links (`+linkCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if l.ExternalID != "" {
+			var taken bool
+			if err := tx.QueryRowContext(ctx, `
+				SELECT EXISTS (SELECT 1 FROM links WHERE service_id = ?1 AND external_id = ?2 AND user_sub <> ?3)
+				-- A database from before this rule may hold two links to one
+				-- account. Their state must still be recorded.
+				AND NOT EXISTS (SELECT 1 FROM links WHERE service_id = ?1 AND external_id = ?2 AND user_sub = ?3)`,
+				l.ServiceID, l.ExternalID, l.UserSub).Scan(&taken); err != nil {
+				return err
+			}
+			if taken {
+				return fmt.Errorf("%w: account %q is linked to another user", ErrConflict, l.ExternalID)
+			}
+		}
+		return putLink(ctx, tx, l)
+	})
+}
+
+func putLink(ctx context.Context, q queryer, l *Link) error {
+	_, err := q.ExecContext(ctx, `
+		INSERT INTO links (`+linkCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(user_sub, service_id) DO UPDATE SET
 			status=excluded.status, held=excluded.held, external_id=excluded.external_id,
 			adapter_state=excluded.adapter_state, info=excluded.info,
 			options_hash=excluded.options_hash, last_options=excluded.last_options,
 			desired_hash=excluded.desired_hash, desired_options=excluded.desired_options,
 			last_synced_at=excluded.last_synced_at, last_error=excluded.last_error,
-			error_kind=excluded.error_kind, updated_at=excluded.updated_at`,
+			error_kind=excluded.error_kind, user_error=excluded.user_error,
+			resume_due=excluded.resume_due, revoked_at=excluded.revoked_at, updated_at=excluded.updated_at`,
 		l.UserSub, l.ServiceID, l.Status, boolInt(l.Held), l.ExternalID, mustJSON(l.State), mustJSON(l.Info),
 		l.OptionsHash, rawOrNil(l.LastOptions), l.DesiredHash, rawOrNil(l.DesiredOptions),
-		fmtTimePtr(l.LastSyncedAt), l.LastError, l.ErrorKind, fmtTime(l.CreatedAt), fmtTime(l.UpdatedAt))
+		fmtTimePtr(l.LastSyncedAt), l.LastError, l.ErrorKind, l.UserError, boolInt(l.ResumeDue), fmtTimePtr(l.RevokedAt), fmtTime(l.CreatedAt), fmtTime(l.UpdatedAt))
 	return err
+}
+
+// Registration is a register hook that has started.
+type Registration struct {
+	UserSub   string
+	ServiceID string
+	StartedAt time.Time
+}
+
+// BeginRegistration notes that a register hook is about to run. If the
+// process stops before EndRegistration, Registrations still lists it.
+func (s *Store) BeginRegistration(ctx context.Context, sub, service string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO registering (user_sub, service_id, started_at) VALUES (?, ?, ?)
+		ON CONFLICT(user_sub, service_id) DO UPDATE SET started_at = excluded.started_at`, sub, service, fmtTime(s.Now()))
+	return err
+}
+
+// EndRegistration removes the note once the outcome is stored.
+func (s *Store) EndRegistration(ctx context.Context, sub, service string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM registering WHERE user_sub = ? AND service_id = ?`, sub, service)
+	return err
+}
+
+// Registering reports whether there is a registration without a recorded
+// outcome.
+func (s *Store) Registering(ctx context.Context, sub, service string) (open bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM registering WHERE user_sub = ? AND service_id = ?)`, sub, service).Scan(&open)
+	return open, err
+}
+
+// Registrations lists the registrations without a recorded outcome.
+func (s *Store) Registrations(ctx context.Context) ([]Registration, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT user_sub, service_id, started_at FROM registering ORDER BY started_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Registration
+	for rows.Next() {
+		var r Registration
+		var at string
+		if err := rows.Scan(&r.UserSub, &r.ServiceID, &at); err != nil {
+			return nil, err
+		}
+		r.StartedAt = parseTime(at)
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // DeleteLink forgets a link.
@@ -1063,9 +1292,10 @@ func (s *Store) DeleteLink(ctx context.Context, sub, service string) error {
 
 // LinkFilter narrows ListLinks.
 type LinkFilter struct {
-	UserSub   string
-	ServiceID string
-	Statuses  []string
+	UserSub    string
+	ServiceID  string
+	ExternalID string
+	Statuses   []string
 }
 
 // ListLinks returns links matching the filter, ordered by user then service.
@@ -1080,6 +1310,10 @@ func (s *Store) ListLinks(ctx context.Context, f LinkFilter) ([]*Link, error) {
 	if f.ServiceID != "" {
 		where = append(where, `service_id = ?`)
 		args = append(args, f.ServiceID)
+	}
+	if f.ExternalID != "" {
+		where = append(where, `external_id = ?`)
+		args = append(args, f.ExternalID)
 	}
 	if len(f.Statuses) > 0 {
 		ph := make([]string, len(f.Statuses))
@@ -1110,16 +1344,17 @@ func (s *Store) ListLinks(ctx context.Context, f LinkFilter) ([]*Link, error) {
 }
 
 // CountLinks returns the number of links per status, optionally for one
-// service ("" for all). Every status is present in the result.
+// service ("" for all). Every status is present in the result; "unlinked" is
+// always zero, because a hold without an account is not an account.
 func (s *Store) CountLinks(ctx context.Context, service string) (map[string]int, error) {
 	out := map[string]int{}
 	for _, st := range Statuses {
 		out[st] = 0
 	}
-	q := `SELECT status, COUNT(*) FROM links`
+	q := `SELECT status, COUNT(*) FROM links WHERE status <> '` + StatusUnlinked + `'`
 	var args []any
 	if service != "" {
-		q += ` WHERE service_id = ?`
+		q += ` AND service_id = ?`
 		args = append(args, service)
 	}
 	q += ` GROUP BY status`
@@ -1146,21 +1381,27 @@ func (s *Store) CountLinks(ctx context.Context, service string) (map[string]int,
 // AddAudit appends an entry and returns its id.
 func (s *Store) AddAudit(ctx context.Context, e *AuditEntry) (int64, error) {
 	if e.TS.IsZero() {
-		e.TS = time.Now().UTC()
+		e.TS = s.Now()
 	}
+	if err := insertAudit(ctx, s.db, e); err != nil {
+		return 0, err
+	}
+	return e.ID, nil
+}
+
+func insertAudit(ctx context.Context, q queryer, e *AuditEntry) error {
 	if e.Logs == nil {
 		e.Logs = []LogLine{}
 	}
-	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO audit_log (ts, actor_type, actor, user_sub, service_id, event, outcome, duration_ms, message, logs)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`,
-		fmtTime(e.TS), e.ActorType, e.Actor, e.UserSub, e.ServiceID, e.Event, e.Outcome, e.DurationMS, e.Message, mustJSON(e.Logs))
+	res, err := q.ExecContext(ctx, `
+		INSERT INTO audit_log (ts, actor_type, actor, cause, user_sub, service_id, event, outcome, duration_ms, message, logs)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		fmtTime(e.TS), e.ActorType, e.Actor, e.Cause, e.UserSub, e.ServiceID, e.Event, e.Outcome, e.DurationMS, e.Message, mustJSON(e.Logs))
 	if err != nil {
-		return 0, err
+		return err
 	}
-	id, _ := res.LastInsertId()
-	e.ID = id
-	return id, nil
+	e.ID, _ = res.LastInsertId()
+	return nil
 }
 
 // AuditFilter narrows ListAudit.
@@ -1169,7 +1410,9 @@ type AuditFilter struct {
 	Limit     int
 	ServiceID string
 	UserSub   string
-	Event     string // substring
+	// Event is an event name. A trailing * matches every event that starts
+	// with what is before it, e.g. "action:*".
+	Event     string
 	Outcome   string
 	ActorType string
 }
@@ -1192,9 +1435,12 @@ func (s *Store) ListAudit(ctx context.Context, f AuditFilter) ([]*AuditEntry, er
 		where = append(where, `a.user_sub = ?`)
 		args = append(args, f.UserSub)
 	}
-	if f.Event != "" {
-		where = append(where, `a.event LIKE ? ESCAPE '\'`)
-		args = append(args, "%"+escapeLike(f.Event)+"%")
+	if prefix, any := strings.CutSuffix(f.Event, "*"); any {
+		where = append(where, `substr(a.event, 1, length(?)) = ?`)
+		args = append(args, prefix, prefix)
+	} else if f.Event != "" {
+		where = append(where, `a.event = ?`)
+		args = append(args, f.Event)
 	}
 	if f.Outcome != "" {
 		where = append(where, `a.outcome = ?`)
@@ -1234,11 +1480,6 @@ func (s *Store) ListAudit(ctx context.Context, f AuditFilter) ([]*AuditEntry, er
 	return out, rows.Err()
 }
 
-func escapeLike(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(s)
-}
-
 // PruneAudit deletes entries older than the cutoff and returns how many.
 func (s *Store) PruneAudit(ctx context.Context, cutoff time.Time) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM audit_log WHERE ts < ?`, fmtTime(cutoff))
@@ -1252,11 +1493,19 @@ func (s *Store) PruneAudit(ctx context.Context, cutoff time.Time) (int64, error)
 // sessions
 // ---------------------------------------------------------------------------
 
-// CreateSession stores a session keyed by the hash of its token.
+// CreateSession stores a session keyed by the hash of its token. It returns
+// ErrNotFound when the user has just been deactivated or deleted.
 func (s *Store) CreateSession(ctx context.Context, idHash, sub string, expires time.Time) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id_hash, user_sub, created_at, expires_at) VALUES (?,?,?,?)`,
-		idHash, sub, fmtTime(time.Now()), fmtTime(expires))
-	return err
+	res, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id_hash, user_sub, created_at, expires_at)
+		SELECT ?, sub, ?, ? FROM users WHERE sub = ? AND active = 1 AND deleted_at IS NULL`,
+		idHash, fmtTime(s.Now()), fmtTime(expires), sub)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return errors.Join(err, ErrNotFound)
+	}
+	return nil
 }
 
 // SessionUser returns the sub owning a live session, or ErrNotFound.
@@ -1269,7 +1518,7 @@ func (s *Store) SessionUser(ctx context.Context, idHash string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	if !parseTime(expires).After(time.Now()) {
+	if !parseTime(expires).After(s.Now()) {
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id_hash = ?`, idHash)
 		return "", ErrNotFound
 	}
@@ -1288,10 +1537,13 @@ func (s *Store) DeleteSessionsOf(ctx context.Context, sub string) error {
 	return err
 }
 
-// PruneSessions deletes expired sessions.
+// PruneSessions deletes expired sessions, and what is only kept for sign-ins
+// that began before somebody was deleted.
 func (s *Store) PruneSessions(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ?`, fmtTime(time.Now()))
-	return err
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ?`, fmtTime(s.Now()))
+	_, err2 := s.db.ExecContext(ctx, `DELETE FROM meta WHERE substr(key, 1, ?) = ? AND value < ?`,
+		len(metaDeleted), metaDeleted, fmtTime(s.Now().Add(-deletionMemory)))
+	return errors.Join(err, err2)
 }
 
 // ---------------------------------------------------------------------------
@@ -1312,4 +1564,33 @@ func (s *Store) GetMeta(ctx context.Context, key string) (string, error) {
 		return "", nil
 	}
 	return v, err
+}
+
+// ConnectionCheck is the outcome of the last health check of a connection.
+type ConnectionCheck struct {
+	OK        bool      `json:"ok"`
+	LatencyMS int64     `json:"latency_ms"`
+	Error     string    `json:"error"`
+	At        time.Time `json:"at"`
+}
+
+const metaCheck = "connection_check:"
+
+// PutConnectionCheck remembers the last check of a connection, also across
+// restarts.
+func (s *Store) PutConnectionCheck(ctx context.Context, name string, c ConnectionCheck) error {
+	return s.SetMeta(ctx, metaCheck+name, mustJSON(c))
+}
+
+// GetConnectionCheck returns the last check, or nil when there was none.
+func (s *Store) GetConnectionCheck(ctx context.Context, name string) (*ConnectionCheck, error) {
+	v, err := s.GetMeta(ctx, metaCheck+name)
+	if err != nil || v == "" {
+		return nil, err
+	}
+	var c ConnectionCheck
+	if err := json.Unmarshal([]byte(v), &c); err != nil {
+		return nil, err
+	}
+	return &c, nil
 }

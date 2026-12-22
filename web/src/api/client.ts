@@ -9,12 +9,15 @@ import type {
   AdminUser,
   AdminUserFilter,
   AdminUserList,
+  AdoptCandidate,
   AdoptRequest,
   AuditPage,
   AuditQuery,
   ConnectionCheck,
   ConnectionList,
   ErrorBody,
+  Hello,
+  History,
   LinkStatus,
   Me,
   OperationResult,
@@ -107,6 +110,7 @@ function qs(params: Record<string, string | number | undefined | null>): string 
 const seg = encodeURIComponent;
 
 export const api = {
+  hello: () => request<Hello>("GET", "/api/v1/hello"),
   me: () => request<Me>("GET", "/api/v1/me"),
   logout: () => request<null>("POST", "/auth/logout"),
 
@@ -120,7 +124,12 @@ export const api = {
     request<OperationResult>("POST", `/api/v1/services/${seg(id)}/actions/${seg(action)}`, {
       input,
     }),
-  pendingSecrets: () => request<PendingSecrets>("GET", "/api/v1/pending-secrets"),
+  history: (id: string, limit = 20) =>
+    request<History>("GET", `/api/v1/services/${seg(id)}/history${qs({ limit })}`),
+  /** Hands them out until somebody confirms them. */
+  pendingSecrets: () => request<PendingSecrets>("POST", "/api/v1/pending-secrets"),
+  confirmSecrets: (ids: string[]) =>
+    request<null>("POST", "/api/v1/pending-secrets/confirm", { ids }),
 
   admin: {
     overview: () => request<AdminOverview>("GET", "/api/v1/admin/overview"),
@@ -145,6 +154,11 @@ export const api = {
         "POST",
         `/api/v1/admin/links/${seg(sub)}/${seg(service)}/adopt`,
         body,
+      ),
+    candidate: (sub: string, service: string) =>
+      request<AdoptCandidate>(
+        "GET",
+        `/api/v1/admin/links/${seg(sub)}/${seg(service)}/candidate`,
       ),
     services: () => request<AdminServiceList>("GET", "/api/v1/admin/services"),
     connections: () => request<ConnectionList>("GET", "/api/v1/admin/connections"),

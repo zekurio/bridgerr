@@ -1,0 +1,31 @@
+# bridgerr test invidious-settings.test.yaml
+#
+# What the settings turn off: no API credentials, no renames.
+script: invidious.js
+settings: { api_token: none, allow_rename: false }
+user: { username: zekurio, email: zekurio@example.com }
+
+fixtures:
+  db:
+    query:
+      - { match: "^SELECT email FROM users WHERE lower\\(email\\)", rows: [] }
+      - { match: "^SELECT count\\(\\*\\)::int AS n FROM playlists", rows: [{ n: 0 }] }
+    exec:
+      - { match: ^DELETE FROM session_ids, rowsAffected: 0 }
+      - { match: ^INSERT INTO users }
+
+steps:
+  - run: register
+    name: hands out the password only
+    expect:
+      externalId: zekurio
+      state: { apiSession: null, apiTokenKind: null }
+      secrets: 1
+
+  - run: action:rotate_token
+    expect: { userError: /does not issue API tokens/ }
+
+  - run: update
+    name: leaves renaming to an administrator
+    user: { username: ada }
+    expect: { userError: /still called "zekurio"/ }

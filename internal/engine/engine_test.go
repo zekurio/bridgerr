@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,7 +92,7 @@ func newFixture(t *testing.T, mutate func(*config.Service), script string) *fixt
 	t.Helper()
 	dir := t.TempDir()
 	appPath := filepath.Join(dir, "app.db")
-	app, err := sql.Open("sqlite", "file:"+appPath)
+	app, err := sql.Open("sqlite", "file:"+appPath+"?_pragma=busy_timeout(2000)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,28 +405,21 @@ func TestAutoProvisionSecretsAndDeleteOnRevoke(t *testing.T) {
 	if l := f.link(a.Sub); l == nil || l.Status != store.StatusActive || f.account("alice") == nil {
 		t.Fatalf("not auto-provisioned: %+v", l)
 	}
-	if items := f.e.TakePendingSecrets(a.Sub); len(items) != 0 {
+	if items := f.e.PendingSecrets(a.Sub); len(items) != 0 {
 		t.Fatalf("secrets queued for a SCIM push: %+v", items)
 	}
-	found := false
-	for _, e := range f.audit() {
-		if e.Event == "register" && strings.Contains(e.Message, "discarded") {
-			found = true
-		}
-	}
-	if !found {
+	if !slices.ContainsFunc(f.audit(), func(e *store.AuditEntry) bool {
+		return e.Event == "register" && strings.Contains(e.Message, "discarded")
+	}) {
 		t.Fatal("audit log does not mention the discarded secret")
 	}
 
-	// Provisioned during login: queued in memory, delivered exactly once.
+	// Provisioned during login.
 	b := f.user("b", "bella", "bella@example.com", "users")
 	f.login(b.Sub)
-	items := f.e.TakePendingSecrets(b.Sub)
+	items := f.e.PendingSecrets(b.Sub)
 	if len(items) != 1 || items[0].ServiceID != "demo" || len(items[0].Secrets) != 1 {
 		t.Fatalf("pending secrets = %+v", items)
-	}
-	if again := f.e.TakePendingSecrets(b.Sub); len(again) != 0 {
-		t.Fatal("pending secrets delivered twice")
 	}
 
 	// Users outside the access group get nothing.

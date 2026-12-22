@@ -126,8 +126,12 @@ type Connection struct {
 	Headers         map[string]*Secret `yaml:"headers"`
 	BearerToken     Secret             `yaml:"bearer_token"`
 	BasicAuth       *BasicAuth         `yaml:"basic_auth"`
+	Login           *Login             `yaml:"login"`
 	TLSSkipVerify   bool               `yaml:"tls_skip_verify"`
 	MaxResponseSize ByteSize           `yaml:"max_response_size"`
+	// CheckPath is what a connection check asks for. It should need the
+	// credentials.
+	CheckPath string `yaml:"check"`
 
 	// Timeout bounds a single statement / request. Applies to all types.
 	Timeout Duration `yaml:"timeout"`
@@ -140,27 +144,43 @@ type Access struct {
 
 // Service wires an adapter script to connections and access policy.
 type Service struct {
-	ID          string         `yaml:"id"`
-	Name        string         `yaml:"name"`
-	Description string         `yaml:"description"`
-	Icon        string         `yaml:"icon"`
-	URL         string         `yaml:"url"`
-	Script      string         `yaml:"script"`
-	Connections Bindings       `yaml:"connections"`
-	Access      Access         `yaml:"access"`
-	Provision   string         `yaml:"provision"`
-	OnRevoke    string         `yaml:"on_revoke"`
+	ID          string   `yaml:"id"`
+	Name        string   `yaml:"name"`
+	Description string   `yaml:"description"`
+	Icon        string   `yaml:"icon"`
+	URL         string   `yaml:"url"`
+	Script      string   `yaml:"script"`
+	Connections Bindings `yaml:"connections"`
+	Access      Access   `yaml:"access"`
+	Provision   string   `yaml:"provision"`
+	OnRevoke    string   `yaml:"on_revoke"`
+	// DeleteAfter is how long on_revoke: delete keeps an account suspended
+	// before it deletes it, see DeleteDelay.
+	DeleteAfter *Duration      `yaml:"delete_after"`
 	Timeout     Duration       `yaml:"timeout"`
 	Settings    map[string]any `yaml:"settings"`
 	// Keys are named secrets the script may sign with but can never read:
-	// `ctx.keys.<name>` is an opaque handle that ctx.crypto.hmacSha256
-	// accepts as the key.
+	// `ctx.keys.<name>` is an opaque handle that ctx.crypto.hmac accepts
+	// as the key.
 	Keys map[string]*Secret `yaml:"keys"`
 
 	// ScriptPath is Script resolved to an absolute path.
 	ScriptPath string `yaml:"-"`
 	// Source is the file that declared the service.
 	Source string `yaml:"-"`
+}
+
+// defaultDeleteAfter leaves time to notice that somebody renamed a group.
+const defaultDeleteAfter = Duration(7 * 24 * time.Hour)
+
+// DeleteDelay is how long an account stays suspended after its owner lost
+// access, before it is deleted. It is zero when that happens at once, and when
+// on_revoke does not delete at all.
+func (s *Service) DeleteDelay() time.Duration {
+	if s.OnRevoke != OnRevokeDelete || s.DeleteAfter == nil {
+		return 0
+	}
+	return s.DeleteAfter.Std()
 }
 
 // ServiceList keeps services in declaration order.
@@ -364,6 +384,15 @@ func (c *Config) applyDefaults() {
 		if conn.BasicAuth != nil {
 			conn.BasicAuth.Password.rebase(c.Dir)
 		}
+		if conn.Login != nil {
+			for _, b := range []*Body{conn.Login.JSON, conn.Login.Form} {
+				b.each(func(_, _ string, v any) {
+					if s, ok := v.(*Secret); ok {
+						s.rebase(c.Dir)
+					}
+				})
+			}
+		}
 		switch conn.Type {
 		case ConnPostgres:
 			if conn.MaxConns == 0 {
@@ -391,6 +420,10 @@ func (c *Config) applyDefaults() {
 		}
 		if s.OnRevoke == "" {
 			s.OnRevoke = OnRevokeSuspend
+		}
+		if s.OnRevoke == OnRevokeDelete && s.DeleteAfter == nil {
+			after := defaultDeleteAfter
+			s.DeleteAfter = &after
 		}
 		if s.Script == "" {
 			s.Script = s.ID + ".js"
@@ -535,7 +568,26 @@ var (
 	aliasRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}$`)
 	// secretLikeRe matches setting names that look like they hold a secret.
 	secretLikeRe = regexp.MustCompile(`(?i)(secret|password|passwd|private[_-]?key|hmac|api[_-]?key|(^|[_-])key$)`)
+	// credentialRe matches names of headers and login fields that carry
+	// credentials. Others, such as a username, are fine to read in the YAML.
+	credentialRe = regexp.MustCompile(`(?i)authorization|cookie|key|token|secret|pass`)
 )
+
+// CarriesCredential reports whether a header or a login field of that name
+// holds a secret.
+func CarriesCredential(name string) bool { return credentialRe.MatchString(name) }
+
+const inlineSecret = "secret is written inline; prefer { file: … }, { env: … } or { credential: … }"
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// ValidServiceID reports whether id can name a service.
+func ValidServiceID(id string) bool { return idRe.MatchString(id) }
 
 // ValidateOptions tunes Validate.
 type ValidateOptions struct {
@@ -573,7 +625,7 @@ func (c *Config) ValidateWith(o ValidateOptions) Problems {
 			return
 		}
 		if s.File == "" && s.Env == "" && s.Credential == "" {
-			warnf(path, "secret is written inline; prefer { file: … }, { env: … } or { credential: … }")
+			warnf(path, inlineSecret)
 		}
 	}
 
@@ -699,6 +751,9 @@ func (c *Config) ValidateWith(o ValidateOptions) Problems {
 					errf(p+".headers."+h, "is empty")
 					continue
 				}
+				if conn.Headers[h].Literal != "" && !CarriesCredential(h) {
+					continue
+				}
 				secret(p+".headers."+h, conn.Headers[h], true)
 			}
 			secret(p+".bearer_token", &conn.BearerToken, false)
@@ -707,15 +762,23 @@ func (c *Config) ValidateWith(o ValidateOptions) Problems {
 					errf(p+".basic_auth.username", "is required")
 				}
 				secret(p+".basic_auth.password", &conn.BasicAuth.Password, true)
-				if conn.BearerToken.IsSet() {
-					errf(p, "set either bearer_token or basic_auth, not both")
+			}
+			if conn.Login != nil {
+				conn.Login.validate(p+".login", conn.Headers, errf, warnf, secret)
+			}
+			if n := btoi(conn.BearerToken.IsSet()) + btoi(conn.BasicAuth != nil) + btoi(conn.Login != nil); n > 1 {
+				errf(p, "set only one of bearer_token, basic_auth and login")
+			}
+			if conn.CheckPath != "" {
+				if err := checkPath(conn.CheckPath); err != nil {
+					errf(p+".check", "%v", err)
 				}
 			}
 			if conn.TLSSkipVerify {
 				warnf(p+".tls_skip_verify", "TLS certificate verification is disabled")
 			}
 			if conn.DSN.IsSet() || conn.Path != "" {
-				errf(p, "http connections take base_url, headers, bearer_token, basic_auth, timeout, tls_skip_verify and max_response_size")
+				errf(p, "http connections take base_url, headers, bearer_token, basic_auth, login, check, timeout, tls_skip_verify and max_response_size")
 			}
 		case "":
 			errf(p+".type", "is required (postgres, sqlite or http)")
@@ -753,6 +816,15 @@ func (c *Config) ValidateWith(o ValidateOptions) Problems {
 		case OnRevokeSuspend, OnRevokeDelete, OnRevokeIgnore:
 		default:
 			errf(p+".on_revoke", "must be \"suspend\", \"delete\" or \"ignore\"")
+		}
+		if s.DeleteAfter != nil {
+			if s.OnRevoke != OnRevokeDelete {
+				// No error: on_revoke: suspend is how people stop a deletion in a hurry.
+				warnf(p+".delete_after", "has no effect without on_revoke: delete")
+			}
+			if s.DeleteAfter.Std() < 0 {
+				errf(p+".delete_after", "must not be negative")
+			}
 		}
 		if st, err := os.Stat(s.ScriptPath); err != nil {
 			errf(p+".script", "%v", err)
@@ -800,7 +872,7 @@ func (c *Config) ValidateWith(o ValidateOptions) Problems {
 		}
 		for name := range s.Settings {
 			if secretLikeRe.MatchString(name) {
-				warnf(p+".settings."+name, "settings are passed to the script in clear and shown in `bridgerr test` output; put signing keys under keys: instead")
+				warnf(p+".settings."+name, "the script reads settings in clear, and `bridgerr test` prints them. A password or token for the app belongs in the connection (login, basic_auth, bearer_token or headers), a key to sign with under keys:")
 			}
 		}
 	}

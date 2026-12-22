@@ -1,0 +1,412 @@
+@layer components {
+  /* ---- buttons ---------------------------------------------------------- */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    min-height: 2.75rem;
+    padding: 0.5rem 1.1rem;
+    border: 0;
+    border-radius: 1rem;
+    background: var(--btn);
+    color: var(--ink);
+    font: inherit;
+    font-weight: 600;
+    line-height: 1.2;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 120ms;
+    -webkit-tap-highlight-color: transparent;
+  }
+  @media (hover: hover) {
+    .btn:hover {
+      background: var(--btn-hover);
+    }
+  }
+  .btn svg {
+    width: 1.125rem;
+    height: 1.125rem;
+    flex: none;
+  }
+  .btn[data-variant="primary"] {
+    background: var(--accent);
+    color: var(--accent-ink);
+  }
+  @media (hover: hover) {
+    .btn[data-variant="primary"]:hover {
+      background: var(--accent-hover);
+    }
+  }
+  .btn[data-variant="danger"] {
+    background: var(--danger);
+    color: var(--danger-ink);
+  }
+  @media (hover: hover) {
+    .btn[data-variant="danger"]:hover {
+      background: var(--danger-hover);
+    }
+  }
+  .btn[data-variant="danger-quiet"],
+  .btn[data-variant="danger-outline"] {
+    color: var(--danger);
+  }
+  .btn[data-variant="danger-quiet"] {
+    background: transparent;
+  }
+  @media (hover: hover) {
+    .btn[data-variant="danger-quiet"]:hover,
+    .btn[data-variant="danger-outline"]:hover {
+      background: var(--danger-soft);
+    }
+  }
+  .btn[data-variant="ghost"] {
+    background: transparent;
+    color: var(--ink-2);
+  }
+  @media (hover: hover) {
+    .btn[data-variant="ghost"]:hover {
+      background: var(--btn-hover);
+      color: var(--ink);
+    }
+  }
+  .btn[data-size="sm"] {
+    min-height: 2.25rem;
+    padding: 0.3rem 0.85rem;
+    border-radius: 0.8rem;
+    font-size: 1rem;
+  }
+  .btn[data-size="icon"] {
+    width: 2.75rem;
+    padding: 0;
+  }
+  .btn[data-size="lg"] {
+    min-height: 3.5rem;
+    padding: 0.75rem 1.75rem;
+    border-radius: 1.25rem;
+    font-size: 1.1875rem;
+  }
+  /* A full-width button with a line of explanation under its label. */
+  .btn[data-size="row"] {
+    display: block;
+    width: 100%;
+    padding: 0.8rem 1.1rem;
+    text-align: start;
+    white-space: normal;
+  }
+  .btn[data-size="row"] small {
+    display: block;
+    margin-top: 0.2rem;
+    color: var(--ink-2);
+    font-size: 1rem;
+    font-weight: 400;
+    line-height: 1.35;
+  }
+  .btn:disabled,
+  .btn[aria-disabled="true"],
+  .btn[data-disabled] {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .btn[data-pending] {
+    cursor: progress;
+  }
+  @media (pointer: coarse) {
+    .btn[data-size="sm"] {
+      min-height: 2.75rem;
+    }
+  }
+
+  .link {
+    color: inherit;
+    text-decoration: underline;
+    text-decoration-color: var(--ghost);
+    text-decoration-thickness: 0.1em;
+    text-underline-offset: 0.18em;
+  }
+  .link:hover {
+    text-decoration-color: currentColor;
+  }
+  /* A link that isn't part of a sentence is as easy to hit as a button. */
+  @media (pointer: coarse) {
+    .link-alone {
+      display: inline-flex;
+      align-items: center;
+      min-height: 2.75rem;
+    }
+  }
+
+  /* ---- fields ----------------------------------------------------------- */
+  .field-input {
+    display: block;
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0.45rem 0.9rem;
+    border: 1.5px solid var(--line-strong);
+    border-radius: 0.9rem;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+  }
+  .field-input.mono {
+    font-family: var(--font-mono);
+    font-size: 0.9375rem;
+  }
+  .field-input::placeholder {
+    color: var(--ink-3);
+    opacity: 1;
+  }
+  .field-input:hover {
+    border-color: var(--ink);
+  }
+  .field-input:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 1px;
+  }
+  [data-invalid] > .field-input,
+  .field-input[data-invalid],
+  [data-invalid] .field-input {
+    border-color: var(--danger);
+  }
+  textarea.field-input {
+    min-height: 6rem;
+    padding-block: 0.6rem;
+    resize: vertical;
+  }
+  .field-label {
+    display: block;
+    margin-bottom: 0.35rem;
+    font-weight: 600;
+  }
+  .field-desc {
+    margin-top: 0.35rem;
+    color: var(--ink-2);
+    font-size: 1rem;
+  }
+  .field-error {
+    margin-top: 0.35rem;
+    color: var(--danger);
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  .checkbox {
+    display: inline-grid;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    flex: none;
+    padding: 0;
+    border: 1.5px solid var(--line-strong);
+    border-radius: 0.45rem;
+    background: var(--surface);
+    color: var(--accent-ink);
+    cursor: pointer;
+  }
+  .checkbox:hover {
+    border-color: var(--ink);
+  }
+  .checkbox[data-checked] {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .checkbox svg {
+    width: 1rem;
+    height: 1rem;
+    stroke-width: 3;
+  }
+  [data-invalid] .checkbox {
+    border-color: var(--danger);
+  }
+
+  .segmented {
+    position: relative;
+    display: inline-flex;
+    padding: 0.25rem;
+    border-radius: 1rem;
+    background: var(--btn);
+    isolation: isolate;
+  }
+  .segmented-item {
+    position: relative;
+    z-index: 1;
+    min-height: 2.25rem;
+    padding: 0.3rem 0.9rem;
+    border: 0;
+    border-radius: 0.8rem;
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  @media (pointer: coarse) {
+    .segmented-item {
+      min-height: 2.75rem;
+    }
+  }
+  .segmented-item[data-checked] {
+    color: var(--accent-ink);
+  }
+  .segmented-indicator {
+    position: absolute;
+    z-index: 0;
+    left: var(--segmented-control-indicator-left, 0);
+    top: var(--segmented-control-indicator-top, 0);
+    width: var(--segmented-control-indicator-width, 0);
+    height: var(--segmented-control-indicator-height, 0);
+    border-radius: 0.8rem;
+    background: var(--accent);
+    transition:
+      left 160ms,
+      width 160ms;
+  }
+  .segmented-indicator:not([data-visible]) {
+    display: none;
+  }
+
+  /* ---- content ---------------------------------------------------------- */
+  /* A state at text size: a small app tile, drawn like the big ones. */
+  .status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    color: var(--st);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .glyph {
+    width: 1.05rem;
+    height: 1.05rem;
+    flex: none;
+    fill: currentColor;
+  }
+  /* A small fixed label for things such as group and hook names. */
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.05rem 0.55rem;
+    border-radius: 0.5rem;
+    background: var(--sunken);
+    color: var(--ink-2);
+    font-size: 0.9375rem;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+  .kv {
+    display: grid;
+    grid-template-columns: minmax(6.5rem, max-content) 1fr;
+    gap: 0.25rem 1.25rem;
+    margin: 0;
+  }
+  .kv dt {
+    color: var(--ink-2);
+  }
+  .kv dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  /* A message about the thing it sits in. */
+  .callout {
+    padding: 0.8rem 1.1rem;
+    border-radius: 1.1rem;
+    background: var(--sunken);
+  }
+  .callout[data-tone="danger"] {
+    background: var(--danger-soft);
+  }
+  .callout[data-tone="warn"] {
+    background: var(--butter);
+  }
+  .sheet {
+    border-radius: 2.25rem;
+    background: var(--surface);
+  }
+  /* A small app icon for lists and headings. */
+  .app-icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    overflow: hidden;
+    width: 2.75rem;
+    height: 2.75rem;
+    border-radius: 27%;
+    background: var(--sunken);
+    font-size: 1.375rem;
+    font-weight: 700;
+    line-height: 1;
+    user-select: none;
+  }
+  .app-icon[data-size="sm"] {
+    width: 2.1rem;
+    height: 2.1rem;
+    font-size: 1.1rem;
+  }
+  .app-icon img {
+    width: 68%;
+    height: 68%;
+    border-radius: 22%;
+    object-fit: contain;
+  }
+
+  .spinner {
+    width: 1.125rem;
+    height: 1.125rem;
+    flex: none;
+    border-radius: 999px;
+    border: 2.5px solid color-mix(in oklab, currentColor 25%, transparent);
+    border-top-color: currentColor;
+    animation: spin 700ms linear infinite;
+  }
+  @keyframes spin {
+    to {
+      rotate: 1turn;
+    }
+  }
+  .skeleton {
+    border-radius: 1.1rem;
+    background: var(--btn);
+    opacity: 0.7;
+    animation: breathe 1.2s ease-in-out infinite alternate;
+  }
+  @keyframes breathe {
+    to {
+      opacity: 0.35;
+    }
+  }
+
+  /* The logo, whose leaves lift while bridgerr starts or hands you over. */
+  .mark {
+    display: block;
+    overflow: visible;
+    fill: currentColor;
+  }
+  .mark .leaf {
+    transform-box: view-box;
+  }
+  .mark .leaf.yours {
+    transform-origin: 4px 6px;
+  }
+  .mark .leaf.theirs {
+    transform-origin: 40px 6px;
+  }
+  .mark[data-working] .leaf {
+    animation: mark-lift 1.6s cubic-bezier(0.5, 0, 0.15, 1) infinite alternate;
+  }
+  .mark .leaf.yours {
+    --lift: -34deg;
+  }
+  .mark .leaf.theirs {
+    --lift: 34deg;
+  }
+  @keyframes mark-lift {
+    15% {
+      transform: none;
+    }
+    to {
+      transform: rotate(var(--lift));
+    }
+  }
+}

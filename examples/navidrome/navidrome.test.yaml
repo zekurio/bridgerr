@@ -1,0 +1,108 @@
+# bridgerr test examples/navidrome
+script: navidrome.js
+user: { username: Ada, email: ada@example.com, name: Ada Lovelace }
+
+fixtures:
+  api:
+    request:
+      - { method: GET, path: /api/user, json: [] }
+      - { method: POST, path: /api/user, json: { id: u7 } }
+      - { method: GET, path: /api/user/u7, json: { id: u7, userName: ada, name: Ada Lovelace, email: ada@example.com, isAdmin: false } }
+      - { method: PUT, path: /api/user/u7, json: { id: u7, userName: ada, name: Ada Lovelace, email: ada@example.com, isAdmin: false } }
+      - { method: DELETE, path: /api/user/u7, json: {} }
+
+steps:
+  - run: register
+    name: refuses a username that is taken
+    fixtures:
+      api: { request: [{ method: GET, path: /api/user, json: [{ id: u3, userName: Ada }] }] }
+    expect:
+      userError: /"ada" is taken/
+
+  - run: register
+    name: refuses a username that somebody takes in that moment
+    fixtures:
+      api: { request: [{ method: POST, path: /api/user, status: 400, json: { errors: { userName: ra.validation.unique } } }] }
+    expect:
+      userError: /"ada" is taken/
+
+  - run: register
+    name: reports another refusal as a failure
+    fixtures:
+      api: { request: [{ method: POST, path: /api/user, status: 400, json: { errors: { email: bad } } }] }
+    expect:
+      error: /refused the user/
+
+  - run: find
+    name: picks the exact name among the ones that contain it
+    fixtures:
+      api:
+        request:
+          - method: GET
+            path: /api/user
+            json:
+              - { id: u1, userName: adamant, name: Adam, email: adam@example.com }
+              - { id: u3, userName: Ada, name: Ada, email: someone@example.com }
+    expect:
+      externalId: u3
+      info: { Username: Ada, Email: someone@example.com }
+
+  - run: find
+    name: finds nothing when only similar names exist
+    fixtures:
+      api: { request: [{ method: GET, path: /api/user, json: [{ id: u1, userName: adamant }] }] }
+    expect:
+      exists: false
+
+  - run: register
+    name: creates the account
+    expect:
+      externalId: u7
+      info: { Username: ada, Email: ada@example.com }
+      secrets: 1
+
+  - run: status
+
+  - run: action:set_password
+    name: makes a password
+    expect: { message: Your password was changed., secrets: 1 }
+
+  - run: action:set_password
+    name: takes the chosen password
+    input: { password: correct horse battery }
+    expect: { message: Your password was changed., secrets: 0 }
+
+  - run: update
+    name: refuses a name somebody else has
+    user: { username: Grace }
+    fixtures:
+      api: { request: [{ method: PUT, path: /api/user/u7, status: 400, json: { errors: { userName: ra.validation.unique } } }] }
+    expect:
+      userError: /"grace" is taken/
+
+  - run: update
+    name: follows a new name and email address
+    user: { username: Ada, email: lovelace@example.com }
+    fixtures:
+      api: { request: [{ method: PUT, path: /api/user/u7, json: { id: u7, userName: ada, name: Ada Lovelace, email: lovelace@example.com } }] }
+    expect:
+      info: { Email: lovelace@example.com }
+
+  - suspend
+  - run: resume
+    expect: { secrets: 1 }
+
+  - run: update
+    name: does not claim success when the account is gone
+    user: { email: ada@example.org }
+    fixtures:
+      api: { request: [{ method: GET, path: /api/user/u7, status: 404 }] }
+    expect: { error: /no longer/ }
+
+  - run: status
+    name: notices an account that is gone
+    fixtures:
+      api: { request: [{ method: GET, path: /api/user/u7, status: 404 }] }
+    expect: { exists: false }
+
+  - delete

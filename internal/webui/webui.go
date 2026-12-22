@@ -26,8 +26,8 @@ const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inl
 const notBuilt = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>bridgerr</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"></head>
-<body style="font-family: system-ui, sans-serif; max-width: 40rem; margin: 4rem auto; padding: 0 1rem; line-height: 1.5">
-<h1>bridgerr is running</h1>
+<body style="color-scheme: light dark; background: light-dark(#f8cdc8, #2c0c18); color: light-dark(#4a0e22, #fbdcd7); font: 1.0625rem/1.5 system-ui, sans-serif; max-width: 40rem; margin: 4rem auto; padding: 0 1.25rem">
+<h1 style="font-size: 3rem; line-height: 1; letter-spacing: -0.04em">bridgerr is running</h1>
 <p>This binary was built without the web UI. Build it with <code>npm ci &amp;&amp; npm run build</code>
 in <code>web/</code> and compile again, or use the Nix package, which does both.</p>
 <p>The API (<code>/api/v1</code>), sign-in (<code>/auth/login</code>) and SCIM (<code>/scim/v2</code>) endpoints work regardless.</p>

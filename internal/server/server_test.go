@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/cookiejar"
@@ -44,6 +45,10 @@ type fakeIdP struct {
 	next   map[string]any
 	codes  map[string]idpGrant
 	tokens map[string]map[string]any
+	// noUserinfo makes /userinfo fail, userinfoSub makes it answer about
+	// somebody else.
+	noUserinfo  bool
+	userinfoSub string
 }
 
 type idpGrant struct {
@@ -127,6 +132,11 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		claims, ok := p.tokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+		ok = ok && !p.noUserinfo
+		if p.userinfoSub != "" {
+			claims = maps.Clone(claims)
+			claims["sub"] = p.userinfoSub
+		}
 		p.mu.Unlock()
 		if !ok {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -163,7 +173,7 @@ func (p *fakeIdP) sign(claims map[string]any) string {
 // ---------------------------------------------------------------------------
 
 const testAdapter = `
-const table = (ctx) => ctx.service.settings.table;
+const table = (ctx) => ctx.settings.table;
 
 export function options(user) {
   return { username: user.username.toLowerCase(), email: user.email };
@@ -210,6 +220,12 @@ export function status(ctx) {
   return { exists: !!row, info: row ? { Username: row.name } : undefined };
 }
 
+export function find(ctx) {
+  if (ctx.user.username === "boom") throw new Error("no such column: mail");
+  const row = ctx.conn.db.queryOne("SELECT name FROM " + table(ctx) + " WHERE email = ?", [ctx.options.email]);
+  return row ? { externalId: row.name, info: { Username: row.name } } : null;
+}
+
 export const actions = {
   reset_password: {
     label: "Reset password",
@@ -237,7 +253,9 @@ type fixture struct {
 	dbPath string
 }
 
-func newFixture(t *testing.T) *fixture {
+// newFixture starts bridgerr with two services. prepare may change the
+// configuration directory first, e.g. to add a service that does not load.
+func newFixture(t *testing.T, prepare ...func(dir string)) *fixture {
 	t.Helper()
 	dir := t.TempDir()
 	idp := newFakeIdP(t)
@@ -306,9 +324,13 @@ connections: { db: appdb }
 access: { groups: [staff] }
 provision: auto
 on_revoke: delete
+delete_after: 0
 settings: { table: wiki_users }
 `), 0o644))
 
+	for _, fn := range prepare {
+		fn(dir)
+	}
 	cfg, err := config.Load(filepath.Join(dir, "config.yaml"))
 	must(err)
 	if problems := cfg.Validate(); problems.HasErrors() {
@@ -321,7 +343,7 @@ settings: { table: wiki_users }
 	srv, err := New(cfg, Options{Version: "test", Log: log, SCIMQuiet: time.Hour})
 	must(err)
 	for _, svc := range srv.Engine.Services() {
-		if svc.LoadErr != nil {
+		if svc.LoadErr != nil && len(prepare) == 0 {
 			t.Fatalf("service %s: %v", svc.Cfg.ID, svc.LoadErr)
 		}
 	}
@@ -610,13 +632,14 @@ func TestEndToEnd(t *testing.T) {
 	if f.appRow("wiki_users", "dave") == nil {
 		t.Fatal("login did not auto-provision the wiki account")
 	}
-	pending := dave.want(dave.get("/api/v1/pending-secrets"), 200)
+	pending := dave.want(dave.post("/api/v1/pending-secrets", nil), 200)
 	davePassword, _ := pending.get("items", 0, "secrets", 0, "value").(string)
 	if pending.get("items", 0, "service_id") != "wiki" || pending.get("items", 0, "service_name") != "Wiki" || len(davePassword) != 20 {
 		t.Fatalf("pending secrets: %s", pending.raw)
 	}
-	if again := dave.get("/api/v1/pending-secrets"); len(again.list("items")) != 0 {
-		t.Fatalf("pending secrets were delivered twice: %s", again.raw)
+	dave.want(dave.post("/api/v1/pending-secrets/confirm", map[string]any{"ids": []any{pending.get("items", 0, "secrets_id")}}), 204)
+	if again := dave.post("/api/v1/pending-secrets", nil); len(again.list("items")) != 0 {
+		t.Fatalf("confirmed secrets were delivered again: %s", again.raw)
 	}
 	// A non-admin is kept out of the admin API.
 	if r := dave.get("/api/v1/admin/overview"); r.status != 403 || r.get("error", "code") != "forbidden" {

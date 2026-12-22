@@ -22,22 +22,28 @@ import (
 // version is set at build time with -ldflags "-X main.version=…".
 var version = "dev"
 
-const usageText = `bridgerr — OIDC account portal and SCIM bridge for apps without either
+const usageText = `bridgerr gives people one place for their accounts in apps without OIDC or SCIM
 
 Usage:
   bridgerr serve    --config config.yaml
-  bridgerr validate --config config.yaml
+  bridgerr dev      [--config config.yaml [--mock]]
+  bridgerr new      ID --connection postgres|sqlite|http
+  bridgerr test     FILE|DIR...
   bridgerr test     --config config.yaml --service ID --event EVENT [--user user.json] [--mock]
-  bridgerr sdk      > adapter.d.ts
+  bridgerr validate --config config.yaml
+  bridgerr sdk      > bridgerr.d.ts
   bridgerr version
 
 Commands:
   serve      Run the portal, the SCIM receiver and the reconciliation engine.
+  dev        Try the portal on this machine: a demo homelab or your own
+             services, without an identity provider.
+  new        Write a working adapter with its scenario to start from.
   validate   Check the configuration, secret files, connection references,
              script syntax and adapter exports. Exits non-zero on errors.
-  test       Run one adapter hook in the real sandbox, against mock or live
-             connections, and print what it returned.
-  sdk        Print the TypeScript definitions (adapter.d.ts) for this version.
+  test       Run adapter hooks in the real sandbox: the scenarios of a file or
+             directory, or one hook against mock or live connections.
+  sdk        Print the TypeScript definitions (bridgerr.d.ts) for this version.
   version    Print the version.
 
 Run "bridgerr <command> -h" for the flags of a command.
@@ -63,6 +69,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "serve":
 		return cmdServe(args[1:], stderr)
+	case "dev":
+		return cmdDev(args[1:], stderr)
+	case "new":
+		return cmdNew(args[1:], stdout, stderr)
 	case "validate":
 		return cmdValidate(args[1:], stdout, stderr)
 	case "test":

@@ -1,0 +1,524 @@
+/* People and one person: apps as small tiles in the state of an account, the grid
+   they stand in, and the problems above it. */
+@layer components {
+  /* ---- tiles ------------------------------------------------------------ */
+  /* The home screen's tiles at list size, with the same five drawings. */
+  .mini {
+    position: relative;
+    display: inline-grid;
+    flex: none;
+    color: var(--ink);
+  }
+  /* The pause sign of a suspended account, on a corner so that the icon stays whole. */
+  .mini > .glyph {
+    display: none;
+    position: absolute;
+    inset: auto -0.3rem -0.3rem auto;
+    border: 2px solid var(--bg);
+    border-radius: 0.4rem;
+    background: var(--bg);
+    box-sizing: content-box;
+  }
+  .mini[data-status="suspended"] > .glyph {
+    display: block;
+  }
+  .mini[data-status="unlinked"] > .app-icon {
+    border: 2px dashed var(--ghost);
+    background: none;
+    font-size: 0.95rem;
+  }
+  .mini[data-status="suspended"] > .app-icon {
+    filter: grayscale(1);
+    opacity: 0.45;
+  }
+  .mini[data-status="out_of_sync"] > .app-icon {
+    background: linear-gradient(90deg, var(--accent-soft) 50%, transparent 50%);
+    box-shadow: inset 0 0 0 2px var(--ink);
+  }
+  .mini[data-status="error"] > .app-icon {
+    box-shadow: 0 0 0 3px var(--danger);
+  }
+  /* The adapter doesn't load. */
+  .mini[data-broken] > .app-icon > * {
+    filter: grayscale(1);
+    opacity: 0.45;
+  }
+
+  .initials {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    font-size: 1rem;
+    font-weight: 700;
+    line-height: 1;
+    user-select: none;
+  }
+  .initials[data-faded] {
+    background: var(--sunken);
+    color: var(--ink-3);
+  }
+
+  /* ---- accounts that will be deleted ------------------------------------- */
+  /* .page > makes it win over the white of a sheet. */
+  .page > section.callout.leaving {
+    margin-bottom: 1.5rem;
+    background: var(--butter);
+  }
+  .leaving ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.5rem;
+    margin: 0.5rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  /* ---- problems --------------------------------------------------------- */
+  /* App, what is wrong, what to do. The three line up down the whole sheet. */
+  .problems {
+    display: grid;
+    grid-template-columns: 12rem minmax(0, 1fr) max-content;
+    column-gap: 1.75rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .problem,
+  .problem-parts,
+  .problem-part {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .problem {
+    padding-block: 1.25rem;
+  }
+  .problem:first-child {
+    padding-top: 0;
+  }
+  .problem:last-child {
+    padding-bottom: 0;
+  }
+  .problem + .problem {
+    border-top: 1px solid var(--line);
+  }
+  .problem-parts {
+    grid-column: 2 / -1;
+    row-gap: 1.25rem;
+    padding-top: 0.3rem;
+  }
+  .problem-part {
+    row-gap: 0.5rem;
+  }
+  .problem [data-account] {
+    border-radius: 0.25rem;
+    scroll-margin-block: 2rem;
+  }
+  /* The tall name takes some of the gap to the next line, never of the next name. */
+  @media (pointer: coarse) {
+    .problem .link-alone {
+      margin-bottom: -0.375rem;
+    }
+  }
+  .op-failure {
+    max-width: 65ch;
+    padding: 0.6rem 0.9rem;
+    border-radius: 0.9rem;
+    background: var(--danger-soft);
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+  }
+  .problem-fixes {
+    display: flex;
+    flex-wrap: wrap;
+    align-self: start;
+    gap: 0.5rem;
+    margin-top: -0.3rem;
+  }
+  /* Old and new value next to the short name of the option. */
+  .problem .kv,
+  .account .kv.changes {
+    grid-template-columns: max-content 1fr;
+    column-gap: 0.75rem;
+  }
+
+  /* ---- grid ------------------------------------------------------------- */
+  /* Positioned, or the visually hidden labels in the cells would widen the page. */
+  .people-box {
+    position: relative;
+  }
+  .people-box[data-boxed] {
+    max-height: calc(100dvh - 4rem);
+    overflow: auto;
+    scroll-padding: 4.5rem 0 0 14rem;
+  }
+  /* The header sticks to the window, so a focused cell has to stop below it. */
+  .people-box:not([data-boxed]) :is(.person, .tile-link) {
+    scroll-margin-top: 3.5rem;
+  }
+  .people {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+  .people :is(th, td) {
+    padding: 0.35rem 0.25rem;
+    border-bottom: 1px solid var(--line);
+    font-weight: inherit;
+    text-align: center;
+  }
+  .people tbody tr:last-child > * {
+    border-bottom: 0;
+  }
+  .people thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    min-width: 5.5rem;
+    background: var(--bg);
+    color: var(--ink-2);
+    font-size: 1rem;
+    overflow-wrap: anywhere;
+    vertical-align: bottom;
+  }
+  .people tr > :first-child {
+    width: 14rem;
+    min-width: 14rem;
+    padding-inline-start: 0;
+    text-align: start;
+  }
+  .people-box[data-boxed] tr > :first-child {
+    position: sticky;
+    inset-inline-start: 0;
+    z-index: 1;
+    background: var(--bg);
+  }
+  .people-box[data-boxed] thead tr > :first-child {
+    z-index: 3;
+  }
+  .person {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 2.75rem;
+    border-radius: 1rem;
+    font-size: 1rem;
+    font-weight: 400;
+    letter-spacing: 0;
+    line-height: 1.3;
+    text-decoration: none;
+  }
+  .person-name {
+    display: block;
+    font-size: 1.0625rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .person:hover .person-name {
+    text-decoration: underline;
+    text-decoration-thickness: 0.1em;
+    text-underline-offset: 0.18em;
+  }
+  .tile-link {
+    display: grid;
+    place-items: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    margin-inline: auto;
+    border-radius: 0.9rem;
+  }
+  .tile-link .mini {
+    transition: scale 220ms var(--ease-land);
+  }
+  @media (hover: hover) {
+    .tile-link:hover .mini {
+      scale: 1.12;
+    }
+  }
+  .tile-row {
+    display: flex;
+    flex-wrap: wrap;
+    margin: 0.25rem 0 0 2.95rem;
+    padding: 0;
+    list-style: none;
+  }
+  .tile-key {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem 1.5rem;
+    margin: 1.25rem 0 0;
+    padding: 0;
+    color: var(--ink-2);
+    font-size: 1rem;
+    list-style: none;
+  }
+  .tile-key li {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+  }
+  .people-filter {
+    flex-wrap: wrap;
+  }
+  @media (pointer: coarse), (max-width: 40rem) {
+    .people-filter .segmented-item {
+      min-height: 2.75rem;
+    }
+  }
+  /* The browser draws its own cross, in blue. */
+  .people-search::-webkit-search-cancel-button {
+    width: 1.125rem;
+    height: 1.125rem;
+    appearance: none;
+    background: currentColor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='M18 6 6 18M6 6l12 12'/%3E%3C/svg%3E")
+      center / contain no-repeat;
+    cursor: pointer;
+  }
+
+  .tip {
+    max-width: 18rem;
+    margin: 0;
+    padding: 0.5rem 0.85rem;
+    border: 0;
+    border-radius: 0.9rem;
+    background: var(--ink);
+    color: var(--accent-ink);
+    font-size: 1rem;
+    font-weight: 400;
+    line-height: 1.3;
+    text-align: center;
+    text-wrap: balance;
+    pointer-events: none;
+  }
+
+  /* ---- one person -------------------------------------------------------- */
+  .person-page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 21rem;
+    align-items: start;
+    gap: 1rem;
+  }
+  .person-part {
+    position: relative;
+    padding: 1.75rem;
+  }
+  .about {
+    display: grid;
+    gap: 1.5rem;
+  }
+  .about h2 {
+    margin-bottom: 0.4rem;
+    font-size: 1.1875rem;
+    letter-spacing: -0.015em;
+  }
+  .accounts {
+    margin: 0.75rem 0 -0.75rem;
+    padding: 0;
+    list-style: none;
+  }
+  .account + .account {
+    border-top: 1px solid var(--line);
+  }
+  .account > h3 {
+    font-size: 1.0625rem;
+    letter-spacing: 0;
+  }
+  /* The whole line opens the account. */
+  .account-line {
+    display: grid;
+    grid-template-columns: 2.75rem minmax(8rem, 13rem) minmax(0, 1fr) 1.25rem;
+    align-items: center;
+    column-gap: 0.75rem;
+    width: calc(100% + 1.5rem);
+    min-height: 3.75rem;
+    margin-inline: -0.75rem;
+    padding: 0.5rem 0.75rem;
+    border: 0;
+    border-radius: 1rem;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  @media (hover: hover) {
+    .account-line:hover .account-name {
+      text-decoration: underline;
+      text-decoration-thickness: 0.1em;
+      text-underline-offset: 0.18em;
+    }
+  }
+  .account-line .mini {
+    justify-self: start;
+  }
+  .account-name {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .account-state {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 0.5rem;
+    color: var(--ink-2);
+    font-weight: 400;
+  }
+  .account-state .status {
+    white-space: normal;
+    font-weight: 500;
+  }
+  .account-chevron {
+    width: 1.25rem;
+    height: 1.25rem;
+    color: var(--ink-3);
+    transition: rotate 160ms;
+  }
+  .account-line[aria-expanded="true"] .account-chevron {
+    rotate: 180deg;
+  }
+  .account-line:focus-visible {
+    outline-offset: -3px;
+  }
+  .account-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+    margin-inline-start: 3.5rem;
+    padding-block: 0.25rem 1.25rem;
+  }
+  .ops {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .ops > li {
+    display: grid;
+  }
+  .ops .btn {
+    display: flex;
+    flex-direction: column;
+    align-items: start;
+    justify-content: start;
+    gap: 0;
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 60rem) {
+    .person-page {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .person-part {
+      margin-inline: -0.5rem;
+      padding: 1.25rem;
+      border-radius: 1.75rem;
+    }
+  }
+  @media (max-width: 40rem) {
+    .account-line {
+      grid-template-columns: 2.75rem minmax(0, 1fr) 1.25rem;
+    }
+    .account-state {
+      grid-row: 2;
+      grid-column: 2;
+    }
+    .account-line .mini,
+    .account-chevron {
+      grid-row: 1 / span 2;
+      align-self: center;
+    }
+    .account-body {
+      margin-inline-start: 0;
+    }
+  }
+
+  @media (max-width: 60rem) {
+    .problems {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .problem {
+      row-gap: 0.75rem;
+    }
+    .problem-parts {
+      grid-column: 1 / -1;
+      padding-top: 0;
+    }
+    .problem-part {
+      row-gap: 0.6rem;
+    }
+    .problem-fixes {
+      margin-top: 0;
+    }
+  }
+
+  /* A phone with the browser's text at twice the size: one thing below the other. Media
+     queries count in the browser's own text size, so this sees it. */
+  @media (max-width: 20rem) {
+    .account .kv,
+    .account .kv.changes,
+    .problem .kv {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .account .kv dd + dt {
+      margin-top: 0.4rem;
+    }
+    .account-line {
+      grid-template-columns: minmax(0, 1fr) 1.25rem;
+      row-gap: 0.25rem;
+    }
+    .account-line .mini {
+      grid-row: 1;
+    }
+    .account-name {
+      grid-row: 2;
+      grid-column: 1;
+    }
+    .account-state {
+      grid-row: 3;
+      grid-column: 1;
+    }
+    .tile-row {
+      margin-inline-start: 0;
+    }
+  }
+
+  /* Forced colours drop fills and shadows, so borders and signs carry the states. */
+  @media (forced-colors: active) {
+    .mini > .app-icon {
+      border: 1px solid;
+    }
+    .mini[data-status="unlinked"] > .app-icon {
+      border: 2px dashed;
+    }
+    .mini:is([data-status="error"], [data-status="out_of_sync"]) > .app-icon {
+      border-width: 3px;
+    }
+    .mini > .glyph {
+      display: block;
+      border-color: Canvas;
+      background: Canvas;
+    }
+    /* Icons keep their own colour unless told. */
+    .account-chevron {
+      color: ButtonText;
+    }
+    .initials,
+    .tip,
+    .op-failure {
+      border: 1px solid;
+    }
+    .people-search::-webkit-search-cancel-button {
+      background: ButtonText;
+    }
+  }
+}

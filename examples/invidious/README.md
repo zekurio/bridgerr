@@ -19,9 +19,9 @@ references below point to that tree.
 | `invidious.js` | The adapter (ES module). Comments explain each Invidious detail it relies on. |
 | `config.yaml` | Sample bridgerr config for Pocket ID and Invidious. |
 | `grants.sql` | The least-privilege PostgreSQL role. |
-| `user.json` | Sample user for `bridgerr test`. |
-| `fixtures.json` | Mock answers so every hook and action runs without a database. |
-| `fixtures-taken.json` | Mock answers for the refusal paths (name already taken, account gone). |
+| `user.json` | Sample user for `bridgerr test --config`. |
+| `invidious.test.yaml` | Scenario: the life of an account with the default settings, and every reason to refuse. |
+| `invidious-settings.test.yaml` | Scenario: `api_token: none` and `allow_rename: false`. |
 
 ## What the adapter does
 
@@ -34,6 +34,7 @@ name.
 
 | Hook | Effect on the Invidious database |
 | --- | --- |
+| `find` | Looks for an account with the mapped name, compared case-insensitively, so an administrator can connect it. Changes nothing. |
 | `register` | Refuses (with a `UserError`) if `users` already has that name, compared case-insensitively. It also refuses if playlists of an earlier, deleted account with that name still exist, because Invidious's own account deletion leaves playlists behind. It deletes stale `session_ids` rows for the name, because a leftover session would sign its holder into the new account. Then it inserts the `users` row the way `Invidious::User::Users.create_user` does: bcrypt cost 10, a fresh private-RSS `token`, `preferences` = `{}` (instance defaults) and `feed_needs_update = true`. Finally it issues an API credential (see below). The password and the API credential are returned as one-time secrets. |
 | `update` | The only option is the name, so an update is a rename. In one transaction it updates `users.email`, `session_ids.email` and `playlists.author` and sets `feed_needs_update`. Sessions, API tokens, playlists, subscriptions, history and the RSS token keep working. It refuses (and the link shows the error) if the new name is taken or has orphaned playlists, or if `settings.allow_rename` is false. |
 | `suspend` | Replaces the password with the bcrypt hash of 32 random bytes nobody knows, deletes all of the user's `session_ids` (browser logins and API tokens) and rotates the RSS token. Subscriptions, history, playlists and preferences stay. |
@@ -259,10 +260,10 @@ services:
 
 `keys:` takes the same sources as other secrets (`file`, `env`,
 `credential`). The script gets the handle `ctx.keys.hmac`, which
-`ctx.crypto.hmacSha256` accepts as the key. bridgerr computes the signature;
+`ctx.crypto.hmac` accepts as the key. bridgerr computes the signature;
 the script cannot read the key.
 
-## Adopting an existing Invidious account
+## Connecting an existing Invidious account
 
 If an account already exists in Invidious (for example one named `zekurio`
 that you created before bridgerr), do **not** register: `register` refuses an
@@ -270,63 +271,64 @@ existing name on purpose. Link the account instead:
 
 1. The person signs in to the bridgerr portal once, or Pocket ID pushes them
    over SCIM, so that bridgerr knows the identity.
-2. In bridgerr's admin panel, open the user, choose *Adopt existing
-   account…*, select the *Invidious* service and enter the account identifier
-   `zekurio`. That is the Invidious account name exactly as stored: lowercase,
-   as listed by `SELECT email FROM users`.
-3. bridgerr runs `status` to confirm the account exists and links it.
+2. In bridgerr's admin panel, open the person and press *Connect existing
+   account* at the *Invidious* service. `find` looks for an account with the
+   mapped name and shows it. If the account has another name, enter that name
+   exactly as Invidious stores it, as listed by `SELECT email FROM users`.
+3. bridgerr runs `status` to confirm the account exists and connects it.
    Nothing in Invidious changes: the password, sessions and data stay as
    they are.
 
-Adoption records the current options as applied. If the adopted name differs
+Connecting records the current options as applied. If the account's name differs
 from the mapped name (the user's lowercased username), `status` shows a
 *Note*. The next options change, such as a username change in Pocket ID,
-renames the account to the mapped name. Adopt only accounts whose name already
+renames the account to the mapped name. Connect only accounts whose name already
 matches, or set `allow_rename: false`. The link state starts empty, so
 `rotate_token` revokes nothing on its first run. It only issues a token, and
 later rotations revoke that one.
 
 ## Testing with `bridgerr test`
 
-Build or install bridgerr, then run from this directory. `config.yaml`
-references credentials that only exist on the server. Away from it, check
-everything except the secrets:
+Build or install bridgerr, then run the scenarios from the repository root:
 
 ```sh
-bridgerr validate --config config.yaml --skip-secrets
+bridgerr test examples/invidious
 ```
 
-`bridgerr test --mock` needs none of them either. A `keys.hmac` it cannot
-read is replaced by a stand-in key, with a warning.
+They run every hook and action against made-up database answers. Nothing
+leaves the process, and no credentials are needed. Add `--verbose` to see
+the SQL of each step. When you change the adapter, change the scenarios with
+it. [docs/testing.md](../../docs/testing.md) explains the format.
 
-**Without a database** (`--mock=fixtures.json`; nothing leaves the process):
+`config.yaml` references credentials that only exist on the server. Away from
+it, check everything except the secrets:
 
 ```sh
-T="bridgerr test --config config.yaml --service invidious --user @user.json --mock=fixtures.json"
-S='{"apiSession":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'
-$T --event options
-$T --event register
-$T --event status  --external-id zekurio
-$T --event update  --external-id old-name --prev-options '{"username":"old-name"}'   # rename
-$T --event action:reset_password --external-id zekurio --input '{"sign_out":true}' --state "$S"
-$T --event action:reset_password --external-id zekurio --input '{"password":"correct horse battery"}'
-$T --event action:rotate_token   --external-id zekurio --state "$S"
-$T --event suspend --external-id zekurio
-$T --event resume  --external-id zekurio
-$T --event delete  --external-id zekurio
-# refusal paths: name taken / account gone
-bridgerr test --config config.yaml --service invidious --user @user.json --mock=fixtures-taken.json --event register
-bridgerr test --config config.yaml --service invidious --user @user.json --mock=fixtures-taken.json --event status --external-id zekurio
+bridgerr validate --config examples/invidious/config.yaml --skip-secrets
 ```
-
-Each run prints the SQL the hook would execute. One-time secrets are masked
-unless you pass `--show-secrets`.
 
 **Against a development database.** Never use production. Load Invidious's
 schema (`config/sql/*.sql` in the order of `docker/init-invidious-db.sh`)
-into a scratch PostgreSQL, apply `grants.sql`, point the `invidious-dsn`
-credential at the scratch database, and run the same commands without
-`--mock`. Then check the result with `psql`, for example
+into a scratch PostgreSQL, apply `grants.sql`, put the address of the
+scratch database into `connections.invidious_db.dsn`, and run one hook at a
+time from this directory:
+
+```sh
+T="bridgerr test --config config.yaml --service invidious --user @user.json"
+$T --event find
+$T --event register --show-secrets
+$T --event status  --external-id zekurio
+$T --event action:reset_password --external-id zekurio --input '{"sign_out":true}'
+$T --event action:rotate_token   --external-id zekurio
+$T --event suspend --external-id zekurio
+$T --event resume  --external-id zekurio --show-secrets
+$T --event delete  --external-id zekurio
+```
+
+Each run prints the SQL it executed. One-time secrets are masked unless you
+pass `--show-secrets`. To try a rename, create the account under another name
+and run `$T --event update --external-id old-name --prev-options
+'{"username":"old-name"}'`. Check the result with `psql`, for example
 `SELECT email, left(password, 7), feed_needs_update FROM users;`. To test the
 returned password and token against Invidious itself, run a throwaway
 instance on that database with `registration_enabled: false`, then try

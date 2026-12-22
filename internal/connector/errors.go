@@ -1,7 +1,7 @@
 package connector
 
 import (
-	"encoding/json"
+	"errors"
 	"regexp"
 	"strings"
 )
@@ -23,6 +23,14 @@ func (e *SQLError) Error() string {
 	return e.Message
 }
 
+// errReached marks a check that found the app but proves nothing about the
+// credentials.
+var errReached = errors.New("reached it")
+
+// CheckWarning reports whether the error of a Check is only a warning: the
+// system answers.
+func CheckWarning(err error) bool { return errors.Is(err, errReached) }
+
 var (
 	dsnRe  = regexp.MustCompile(`(?i)\b(postgres(?:ql)?|https?)://[^\s"']+`)
 	passRe = regexp.MustCompile(`(?i)\b(password|passwd|pwd|token|secret|apikey|api_key)=("[^"]*"|'[^']*'|\S+)`)
@@ -41,13 +49,4 @@ func scrub(s string) string {
 		return m
 	})
 	return passRe.ReplaceAllString(s, "$1=[redacted]")
-}
-
-func jsonNumberOrString(s string) any {
-	s = strings.TrimSpace(s)
-	var n json.Number
-	if err := json.Unmarshal([]byte(s), &n); err == nil && n.String() != "" && !strings.HasPrefix(s, `"`) {
-		return n
-	}
-	return strings.Trim(s, `"`)
 }

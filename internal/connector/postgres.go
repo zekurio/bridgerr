@@ -1,13 +1,16 @@
 package connector
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -35,6 +38,10 @@ func openPostgres(cfg *config.Connection) (Connector, error) {
 	pc.MinConns = 0
 	pc.MaxConnIdleTime = 5 * time.Minute
 	pc.ConnConfig.ConnectTimeout = cfg.Timeout.Std()
+	// A row arrives in one message and would be in memory before anything
+	// could measure it. A little more than the limit, for the framing.
+	pc.ConnConfig.MaxProtocolMessageBodyLen = MaxResultSize + 64<<10
+	pc.AfterConnect = useExactJSON
 	if pc.ConnConfig.RuntimeParams == nil {
 		pc.ConnConfig.RuntimeParams = map[string]string{}
 	}
@@ -60,23 +67,52 @@ func (p *postgres) Check(ctx context.Context) error {
 	return cleanPgErr(p.pool.Ping(ctx))
 }
 
-type pgQuerier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+// with runs f on a connection for one statement or one transaction.
+func (p *postgres) with(ctx context.Context, f func(conn *pgx.Conn) error) error {
+	conn, err := p.pool.Acquire(ctx)
+	if err != nil {
+		return cleanPgErr(err)
+	}
+	defer release(conn)
+	if err := f(conn.Conn()); err != nil {
+		return cleanPgErr(err)
+	}
+	if conn.Conn().PgConn().TxStatus() != 'I' {
+		return errors.New("the statement started a transaction, which was rolled back: use db.tx(fn)")
+	}
+	return nil
 }
 
-func pgQuery(ctx context.Context, q pgQuerier, timeout time.Duration, sql string, params []any) (*Result, error) {
-	args, err := DecodeParams(params, true)
+// release returns a connection as it was when it was opened. A script can
+// change the search_path or the role, hold advisory locks and create temporary
+// tables, and the next statement may be another hook's. What the DSN and the
+// database set for the role stays. The pool drops a connection that is closed
+// or still in a transaction, and release closes one that DISCARD ALL would not
+// clean.
+func release(conn *pgxpool.Conn) {
+	defer conn.Release()
+	c := conn.Conn()
+	if c.IsClosed() || c.PgConn().TxStatus() != 'I' {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if c.PgConn().CustomData()[keepsState] != nil {
+		_ = c.Close(ctx)
+	} else if _, err := c.Exec(ctx, "DISCARD ALL"); err != nil {
+		_ = c.Close(ctx)
+	}
+}
+
+func pgQuery(ctx context.Context, conn *pgx.Conn, sql string, params []any) (_ *Result, err error) {
+	rows, err := sendPG(ctx, conn, sql, params)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	rows, err := q.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, cleanPgErr(err)
-	}
-	defer rows.Close()
+	defer func() {
+		rows.Close()
+		err = unanswered(err)
+	}()
 	fields := rows.FieldDescriptions()
 	res := &Result{Columns: make([]string, len(fields)), Rows: []map[string]any{}}
 	for i, f := range fields {
@@ -86,7 +122,7 @@ func pgQuery(ctx context.Context, q pgQuerier, timeout time.Duration, sql string
 	for rows.Next() {
 		vals, err := rows.Values()
 		if err != nil {
-			return nil, cleanPgErr(err)
+			return nil, err
 		}
 		row := make(map[string]any, len(vals))
 		for i, v := range vals {
@@ -100,71 +136,138 @@ func pgQuery(ctx context.Context, q pgQuerier, timeout time.Duration, sql string
 		}
 		res.Rows = append(res.Rows, row)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, cleanPgErr(err)
-	}
-	return res, nil
+	return res, rows.Err()
 }
 
-func pgExec(ctx context.Context, q pgQuerier, timeout time.Duration, sql string, params []any) (*ExecResult, error) {
-	args, err := DecodeParams(params, true)
+func pgExec(ctx context.Context, conn *pgx.Conn, sql string, params []any) (*ExecResult, error) {
+	rows, err := sendPG(ctx, conn, sql, params)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	tag, err := q.Exec(ctx, sql, args...)
-	if err != nil {
-		return nil, cleanPgErr(err)
+	rows.Close()
+	return &ExecResult{RowsAffected: rows.CommandTag().RowsAffected()}, unanswered(rows.Err())
+}
+
+// unanswered marks the error of a statement that went out, unless the server
+// has answered with it.
+func unanswered(err error) error {
+	var pgErr *pgconn.PgError
+	if err == nil || errors.As(err, &pgErr) || errors.Is(err, pgx.ErrTxCommitRollback) || pgconn.SafeToRetry(err) {
+		return err
 	}
-	return &ExecResult{RowsAffected: tag.RowsAffected()}, nil
+	return lostError{err}
 }
 
-func (p *postgres) Query(ctx context.Context, sql string, params []any) (*Result, error) {
-	return pgQuery(ctx, p.pool, p.timeout, sql, params)
+func (p *postgres) Query(ctx context.Context, sql string, params []any) (res *Result, err error) {
+	if err := refusePG(sql, false); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+	err = p.with(ctx, func(conn *pgx.Conn) (err error) {
+		res, err = pgQuery(ctx, conn, sql, params)
+		return err
+	})
+	return res, err
 }
 
-func (p *postgres) Exec(ctx context.Context, sql string, params []any) (*ExecResult, error) {
-	return pgExec(ctx, p.pool, p.timeout, sql, params)
+func (p *postgres) Exec(ctx context.Context, sql string, params []any) (res *ExecResult, err error) {
+	if err := refusePG(sql, false); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+	err = p.with(ctx, func(conn *pgx.Conn) (err error) {
+		res, err = pgExec(ctx, conn, sql, params)
+		return err
+	})
+	return res, err
 }
 
 func (p *postgres) Begin(ctx context.Context) (Tx, error) {
-	bctx, cancel := context.WithTimeout(ctx, p.timeout)
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
-	tx, err := p.pool.Begin(bctx)
+	conn, err := p.pool.Acquire(ctx)
 	if err != nil {
 		return nil, cleanPgErr(err)
 	}
-	return &pgTx{tx: tx, timeout: p.timeout}, nil
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		release(conn)
+		return nil, cleanPgErr(err)
+	}
+	return &pgTx{conn: conn, tx: tx, timeout: p.timeout}, nil
 }
 
 type pgTx struct {
+	conn    *pgxpool.Conn
 	tx      pgx.Tx
 	timeout time.Duration
+	ended   bool
+}
+
+// lost reports that the transaction is over although nobody called Commit or
+// Rollback, e.g. because a timeout closed the connection.
+func (t *pgTx) lost() error {
+	if t.ended || t.conn.Conn().IsClosed() || t.conn.Conn().PgConn().TxStatus() == 'I' {
+		return errTxLost
+	}
+	return nil
 }
 
 func (t *pgTx) Query(ctx context.Context, sql string, params []any) (*Result, error) {
-	return pgQuery(ctx, t.tx, t.timeout, sql, params)
+	if err := cmp.Or(refusePG(sql, true), t.lost()); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, t.timeout)
+	defer cancel()
+	res, err := pgQuery(ctx, t.conn.Conn(), sql, params)
+	if err != nil {
+		return nil, cleanPgErr(err)
+	}
+	return res, t.lost()
 }
 
 func (t *pgTx) Exec(ctx context.Context, sql string, params []any) (*ExecResult, error) {
-	return pgExec(ctx, t.tx, t.timeout, sql, params)
+	if err := cmp.Or(refusePG(sql, true), t.lost()); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, t.timeout)
+	defer cancel()
+	res, err := pgExec(ctx, t.conn.Conn(), sql, params)
+	if err != nil {
+		return nil, cleanPgErr(err)
+	}
+	return res, t.lost()
 }
 
 func (t *pgTx) Commit(ctx context.Context) error {
+	if err := t.lost(); err != nil {
+		t.end()
+		return err
+	}
+	defer t.end()
 	ctx, cancel := context.WithTimeout(ctx, t.timeout)
 	defer cancel()
-	return cleanPgErr(t.tx.Commit(ctx))
+	return cleanPgErr(unanswered(t.tx.Commit(ctx)))
 }
 
 func (t *pgTx) Rollback(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, t.timeout)
-	defer cancel()
-	err := t.tx.Rollback(ctx)
-	if errors.Is(err, pgx.ErrTxClosed) {
+	if t.lost() != nil {
+		t.end()
 		return nil
 	}
-	return cleanPgErr(err)
+	defer t.end()
+	ctx, cancel := context.WithTimeout(ctx, t.timeout)
+	defer cancel()
+	return cleanPgErr(t.tx.Rollback(ctx))
+}
+
+func (t *pgTx) end() {
+	if !t.ended {
+		t.ended = true
+		release(t.conn)
+	}
 }
 
 // pgToJSON handles pgtype values rows.Values() can return before falling
@@ -181,8 +284,12 @@ func pgToJSON(v any) any {
 		if x.InfinityModifier != pgtype.Finite {
 			return fmt.Sprint(x.InfinityModifier)
 		}
+		// 1e131071 takes a few bytes on the wire and 128 kB in full.
+		if digits := x.Int.String(); max(x.Exp, -x.Exp) > int32(len(digits))+400 {
+			return digits + "e" + strconv.Itoa(int(x.Exp))
+		}
 		if b, err := x.MarshalJSON(); err == nil {
-			return jsonNumberOrString(string(b))
+			return exactNumber(string(b))
 		}
 	case pgtype.InfinityModifier:
 		return fmt.Sprint(x)
@@ -209,9 +316,21 @@ func pgToJSON(v any) any {
 		for k, e := range x {
 			out[k] = pgToJSON(e)
 		}
-		return out
+		return EscapeMark(x, out)
 	}
 	return ToJSON(v)
+}
+
+// rowInDetail lists the errors whose detail quotes columns nobody asked for:
+// "Failing row contains (…)" has the password hash in it, and an exclusion
+// constraint shows the row it conflicts with. The message names the table and
+// the column or constraint. The detail of a unique or foreign key violation
+// holds only the key, which is what the script passed.
+var rowInDetail = map[string]bool{
+	"23502": true, // not_null_violation
+	"23514": true, // check_violation, also a row without a partition
+	"23P01": true, // exclusion_violation
+	"44000": true, // with_check_option_violation
 }
 
 // cleanPgErr reduces a pgx error to a message that is useful in a script
@@ -220,13 +339,21 @@ func cleanPgErr(err error) error {
 	if err == nil {
 		return nil
 	}
+	var lost lostError
+	if errors.As(err, &lost) {
+		return lostError{cleanPgErr(lost.error)}
+	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		msg := pgErr.Message
-		if pgErr.Detail != "" {
+		if pgErr.Detail != "" && !rowInDetail[pgErr.Code] {
 			msg += " (" + pgErr.Detail + ")"
 		}
 		return &SQLError{Code: pgErr.Code, Message: msg, Constraint: pgErr.ConstraintName}
+	}
+	var tooLong *pgproto3.ExceededMaxBodyLenErr
+	if errors.As(err, &tooLong) || errors.Is(err, errTooLarge) {
+		return errTooLarge
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return errors.New("statement timed out")

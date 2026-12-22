@@ -13,6 +13,8 @@ import (
 	"math"
 	"net/netip"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/zekurio/bridgerr/internal/config"
@@ -34,6 +36,15 @@ type Connector interface {
 	// Check verifies the system is reachable.
 	Check(ctx context.Context) error
 	Close() error
+}
+
+// Secrets returns the credentials c sends, as far as an app could repeat them
+// in an answer. A login can change them with every request.
+func Secrets(c Connector) []string {
+	if s, ok := c.(interface{ Secrets() []string }); ok {
+		return s.Secrets()
+	}
+	return nil
 }
 
 // Result of a row-returning statement. Values are JSON-encodable.
@@ -61,6 +72,10 @@ type Tx interface {
 	Commit(ctx context.Context) error
 	Rollback(ctx context.Context) error
 }
+
+// errTxLost answers every statement after the one that ended the transaction.
+// They would run outside of it, and their rows would stay.
+var errTxLost = errors.New("the transaction was rolled back when an earlier statement in it failed: let that error end db.tx(fn)")
 
 // SQL is a database connector.
 type SQL interface {
@@ -167,6 +182,26 @@ func (r *Registry) Close() {
 // {"$bytes": "<base64>"}.
 const BytesKey = "$bytes"
 
+// jsonKey marks app data that itself looks like a mark, as JSON text.
+const jsonKey = "$json"
+
+// EscapeMark returns converted, the JSON form of the object data, unless data
+// could be mistaken for a mark. A JSON column that holds {"$bytes": "…"} must
+// reach the script as that object and not as a Uint8Array.
+func EscapeMark(data, converted map[string]any) any {
+	if len(data) == 1 {
+		for k := range data {
+			if k != BytesKey && k != jsonKey {
+				break
+			}
+			if text, err := json.Marshal(data); err == nil {
+				return map[string]any{jsonKey: string(text)}
+			}
+		}
+	}
+	return converted
+}
+
 const maxSafeInt = 1<<53 - 1
 
 // ToJSON converts a database value into something encoding/json can encode
@@ -175,8 +210,10 @@ func ToJSON(v any) any {
 	switch x := v.(type) {
 	case nil:
 		return nil
-	case bool, string, json.Number:
+	case bool, string:
 		return x
+	case json.Number:
+		return safeNumber(x)
 	case int:
 		return safeInt(int64(x))
 	case int8:
@@ -229,7 +266,7 @@ func ToJSON(v any) any {
 		for k, e := range x {
 			out[k] = ToJSON(e)
 		}
-		return out
+		return EscapeMark(x, out)
 	case []string:
 		out := make([]any, len(x))
 		for i, e := range x {
@@ -256,7 +293,7 @@ func ToJSON(v any) any {
 		dec := json.NewDecoder(bytes.NewReader(b))
 		dec.UseNumber()
 		if dec.Decode(&out) == nil {
-			return out
+			return ToJSON(out)
 		}
 	}
 	return fmt.Sprint(v)
@@ -267,6 +304,53 @@ func safeInt(v int64) any {
 		return fmt.Sprintf("%d", v)
 	}
 	return v
+}
+
+// safeNumber is a number from a JSON document. JavaScript would round a whole
+// number beyond 2^53, so an id of that size becomes a string. Fractions stay
+// what JSON.parse makes of them.
+func safeNumber(n json.Number) any {
+	s := n.String()
+	if !strings.ContainsAny(s, ".eE") {
+		if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return safeInt(i)
+		}
+		return s
+	}
+	if _, err := strconv.ParseFloat(s, 64); err != nil {
+		return s
+	}
+	return n
+}
+
+// exactNumber is the decimal number s, or its text if a JavaScript number
+// cannot hold all of its digits.
+func exactNumber(s string) any {
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.Abs(f) > maxSafeInt || decimal(s) != decimal(strconv.FormatFloat(f, 'e', -1, 64)) {
+		return s
+	}
+	return json.Number(s)
+}
+
+// decimal brings a decimal number into a form that is the same for 1.5, 1.50
+// and 15e-1.
+func decimal(s string) string {
+	s, negative := strings.CutPrefix(s, "-")
+	mantissa, exponent, _ := strings.Cut(strings.ToLower(s), "e")
+	exp, _ := strconv.Atoi(exponent)
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	exp -= len(fraction)
+	short := strings.TrimRight(digits, "0")
+	if short == "" {
+		return "0"
+	}
+	exp += len(digits) - len(short)
+	if negative {
+		short = "-" + short
+	}
+	return short + "e" + strconv.Itoa(exp)
 }
 
 func safeUint(v uint64) any {
@@ -305,6 +389,8 @@ func approxSize(v any) int {
 		return 4
 	case string:
 		return len(x) + 2
+	case json.Number:
+		return max(len(x), 12)
 	case map[string]any:
 		n := 2
 		for k, e := range x {

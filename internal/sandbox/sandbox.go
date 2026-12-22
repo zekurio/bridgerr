@@ -2,39 +2,36 @@
 // QuickJS-NG instance compiled to WebAssembly and executed by wazero:
 //
 //   - no filesystem (the WASI root is mounted on a path that cannot exist),
-//     no environment variables, no sockets;
+//     no environment variables, no sockets, no sleeping;
 //   - a hard wall-clock deadline (the module is torn down when the context
 //     expires, even inside a tight loop);
 //   - a hard memory ceiling (the linear memory allocator refuses to grow past
 //     the limit, which QuickJS reports as "out of memory");
 //   - exactly one host import, a JSON-in/JSON-out dispatcher that only
 //     reaches the connections bound to the service being run.
+//
+// The JavaScript half, including the virtual module "bridgerr" that adapters
+// import, is in js/. Its types are in internal/sdk/adapter.d.ts.
 package sandbox
 
 import (
 	"bytes"
 	"context"
-	_ "embed"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/fastschema/qjs"
-	"github.com/tetratelabs/wazero/experimental"
 
 	"github.com/zekurio/bridgerr/internal/connector"
 )
-
-//go:embed prelude.js
-var prelude string
 
 // Hook names accepted by Run.
 const (
@@ -46,29 +43,40 @@ const (
 	HookResume   = "resume"
 	HookDelete   = "delete"
 	HookStatus   = "status"
-	HookAction   = "action"
+	// HookFind looks for an account the user already has in the app.
+	HookFind   = "find"
+	HookAction = "action"
 )
 
-// Limits on what a script may log.
+// Limits on what a run may use or produce, whatever the script does.
 const (
-	maxLogLines = 200
-	maxLogLen   = 2000
-	maxOpenTx   = 4
-)
+	maxSlots = 8 // runs at the same time
+	// maxServiceSlots is for the runs of one service, so that an app that hangs
+	// does not keep the others waiting.
+	maxServiceSlots = 4
+	maxLogLines     = 200
+	maxLogLen       = 2000
+	maxOpenTx       = 4
+	maxResultSize   = 1 << 20 // JSON returned by a hook
 
-// noFS is mounted as the WASI root. Nothing can exist below a character
-// device, so every filesystem call inside the sandbox traps.
-var noFS = filepath.Join(os.DevNull, "bridgerr-sandbox")
+	defaultSlotWait = 30 * time.Second
+
+	maxScripts        = 64   // compiled scripts kept
+	maxOptions        = 4096 // options(user) results kept
+	maxOptionsOutcome = 4096 // bytes of a result worth keeping
+)
 
 // UserData is `ctx.user`.
 type UserData struct {
-	Sub      string         `json:"sub"`
-	Username string         `json:"username"`
-	Email    string         `json:"email"`
-	Name     string         `json:"name"`
-	Groups   []string       `json:"groups"`
-	Active   bool           `json:"active"`
-	Claims   map[string]any `json:"claims"`
+	Sub      string `json:"sub"`
+	Username string `json:"username"`
+	Email    string `json:"email"`
+	// EmailVerified reports that the identity provider vouches for Email.
+	EmailVerified bool           `json:"emailVerified"`
+	Name          string         `json:"name"`
+	Groups        []string       `json:"groups"`
+	Active        bool           `json:"active"`
+	Claims        map[string]any `json:"claims"`
 }
 
 // LinkData is `ctx.link`.
@@ -78,12 +86,14 @@ type LinkData struct {
 	Status     string         `json:"status"`
 }
 
-// ServiceData is `ctx.service`.
+// ServiceData is `ctx.service` and, for Settings, `ctx.settings`.
 type ServiceData struct {
-	ID       string         `json:"id"`
-	Name     string         `json:"name"`
-	URL      string         `json:"url"`
-	Settings map[string]any `json:"settings"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	URL  string `json:"url"`
+	// Settings is the YAML `settings:` block. The script reads it as
+	// `ctx.settings`, with the defaults it declares filled in.
+	Settings map[string]any `json:"-"`
 }
 
 // Invocation describes one hook run.
@@ -101,12 +111,19 @@ type Invocation struct {
 	Input       map[string]any
 	Link        LinkData
 	Service     ServiceData
+	// Secrets are values in Input or elsewhere that must stay out of logs and
+	// errors, such as a password somebody typed.
+	Secrets []string
 	// Conns maps the name a script sees to the connector behind it.
 	Conns map[string]connector.Connector
 	// Keys maps the name a script sees (`ctx.keys.<name>`) to key material.
 	// The script gets an opaque handle; the bytes never enter the sandbox.
 	Keys map[string][]byte
-	// Timeout overrides the runtime default when positive.
+	// Before is asked once the run has its sandbox slot and before the script
+	// starts. When it answers false nothing runs, see Outcome.Stopped.
+	Before func() bool
+	// Timeout overrides the runtime default when positive. It starts when the
+	// run gets a sandbox slot, not while it waits for one.
 	Timeout time.Duration
 }
 
@@ -116,109 +133,38 @@ type LogLine struct {
 	Msg   string `json:"msg"`
 }
 
-// Error kinds.
-const (
-	KindThrow    = "throw"    // the adapter threw
-	KindUser     = "user"     // the adapter threw a UserError
-	KindTimeout  = "timeout"  // deadline exceeded
-	KindCanceled = "canceled" // caller went away
-	KindMemory   = "memory"   // memory limit hit
-	KindCrash    = "crash"    // the VM trapped (stack overflow, forbidden syscall)
-	KindLoad     = "load"     // syntax error or failure while importing
-	KindResult   = "result"   // the hook returned something unusable
-	KindInternal = "internal" // bridgerr bug or resource exhaustion
-)
-
-// Error is a failed hook run.
-type Error struct {
-	Kind    string
-	Name    string
-	Message string
-	Stack   string
-	// Code is set for database errors (SQLSTATE / SQLite code) that the
-	// adapter let escape.
-	Code string
-}
-
-func (e *Error) Error() string {
-	switch e.Kind {
-	case KindThrow, KindUser:
-		if e.Name != "" && e.Name != "Error" {
-			return e.Name + ": " + e.Message
-		}
-		return e.Message
-	}
-	return e.Message
-}
-
-// Detail returns the message with the stack trace, for the audit log.
-func (e *Error) Detail() string {
-	msg := e.Error()
-	if st := strings.TrimSpace(e.Stack); st != "" {
-		msg += "\n" + st
-	}
-	return msg
-}
-
-// UserMessage returns the text an end user may see: the adapter's own words
-// for a UserError, a generic sentence otherwise.
-func (e *Error) UserMessage() string {
-	switch e.Kind {
-	case KindUser:
-		return e.Message
-	case KindTimeout:
-		return "The operation timed out."
-	default:
-		return "The operation failed."
-	}
-}
-
 // Outcome is the result of a run. Err is nil on success.
 type Outcome struct {
 	// Result is the JSON the hook returned ("null" when it returned nothing).
-	Result   json.RawMessage
-	Logs     []LogLine
+	Result json.RawMessage
+	Logs   []LogLine
+	// Stopped says that Invocation.Before kept the script from running.
+	Stopped bool
+	// Duration is how long the run held its sandbox slot; Waited how long it
+	// queued for one.
 	Duration time.Duration
+	Waited   time.Duration
 	Err      *Error
-	// redact holds values that must never reach a log.
-	redact []string
+	// Changed reports that the hook changed something in an app, or may have.
+	Changed bool
+	// Lost names the first call that may have changed something but got no
+	// usable answer, and says what happened to it. The script can have dealt
+	// with that, or hidden it.
+	Lost string
+	// secrets are the values that must never reach a log.
+	secrets redactor
 }
-
-// Redact removes every tracked secret from s.
-func (o *Outcome) Redact(s string) string {
-	for _, v := range o.redact {
-		s = strings.ReplaceAll(s, v, "[redacted]")
-	}
-	return s
-}
-
-// AddSecrets registers additional values to scrub from logs and messages
-// and re-applies redaction to what was captured.
-func (o *Outcome) AddSecrets(values ...string) {
-	for _, v := range values {
-		if len(v) >= minRedactLen {
-			o.redact = append(o.redact, v)
-		}
-	}
-	sort.Slice(o.redact, func(i, j int) bool { return len(o.redact[i]) > len(o.redact[j]) })
-	for i := range o.Logs {
-		o.Logs[i].Msg = o.Redact(o.Logs[i].Msg)
-	}
-	if o.Err != nil {
-		o.Err.Message = o.Redact(o.Err.Message)
-		o.Err.Stack = o.Redact(o.Err.Stack)
-	}
-}
-
-// minRedactLen keeps short random values (e.g. randomHex(1)) from turning
-// logs into confetti.
-const minRedactLen = 6
 
 // Runtime runs invocations with fixed resource limits.
 type Runtime struct {
 	memoryLimit int64
 	timeout     time.Duration
+	slotWait    time.Duration
 	sem         chan struct{}
+	mu          sync.Mutex
+	services    map[string]chan struct{} // like sem, by service
+	scripts     *lru[[]byte]             // bytecode by script
+	options     *lru[*Outcome]           // options() by script, user and settings
 }
 
 // New returns a Runtime. memoryLimit is the ceiling of a sandbox's entire
@@ -230,47 +176,69 @@ func New(memoryLimit int64, timeout time.Duration) *Runtime {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	return &Runtime{memoryLimit: memoryLimit, timeout: timeout, sem: make(chan struct{}, 8)}
+	return &Runtime{
+		memoryLimit: memoryLimit, timeout: timeout, slotWait: defaultSlotWait,
+		sem: make(chan struct{}, maxSlots), services: map[string]chan struct{}{},
+		scripts: newLRU[[]byte](maxScripts),
+		options: newLRU[*Outcome](maxOptions),
+	}
 }
 
 // Timeout returns the default hook timeout.
 func (rt *Runtime) Timeout() time.Duration { return rt.timeout }
 
-var warmOnce sync.Once
-
-// warm compiles the QuickJS WebAssembly module once per process. The
-// library caches the result, so later sandboxes start in milliseconds. The
-// compilation itself takes a few hundred milliseconds, and seconds on a
-// small machine, so it happens here and not inside a hook's deadline.
-func warm() {
-	warmOnce.Do(func() {
-		defer func() { _ = recover() }()
-		vm, err := qjs.New(vmOptions(context.Background()))
-		if err == nil {
-			vm.Close()
-		}
-	})
-}
-
-// vmOptions are the options of every sandbox, the warm-up included. The
-// library builds its process-wide runtime configuration from the first call
-// it sees, so all calls must agree. CloseOnContextDone matters most: without
-// it no deadline could stop a script.
-func vmOptions(ctx context.Context) qjs.Option {
-	return qjs.Option{
-		Context:            ctx,
-		CloseOnContextDone: true,
-		CWD:                noFS,
-		Stdout:             io.Discard,
-		Stderr:             io.Discard,
-	}
-}
-
 // Run executes one hook and always returns an Outcome.
+//
+// options(user, { settings }) sees nothing else and is documented to be pure,
+// so a successful result is remembered by script, user and settings: a sweep
+// asks for it once per user and service, every time.
 func (rt *Runtime) Run(parent context.Context, inv *Invocation) *Outcome {
-	warm()
-	start := time.Now()
+	if inv.Hook != HookOptions {
+		return rt.run(parent, inv)
+	}
+	input, err := json.Marshal([]any{inv.User, inv.Service.Settings})
+	if err != nil {
+		return rt.run(parent, inv)
+	}
+	key := sha256.Sum256(slices.Concat([]byte(inv.ScriptName), []byte{0}, []byte(inv.Source), []byte{0}, input))
+	if hit, ok := rt.options.get(key); ok {
+		return hit.clone()
+	}
+	out := rt.run(parent, inv)
+	if out.Err == nil && len(out.Logs) == 0 && len(out.Result) <= maxOptionsOutcome {
+		hit := out.clone()
+		hit.Duration, hit.Waited = 0, 0
+		rt.options.put(key, hit)
+	}
+	return out
+}
+
+func (o *Outcome) clone() *Outcome {
+	c := *o
+	c.Result, c.Logs = slices.Clone(o.Result), append([]LogLine{}, o.Logs...)
+	return &c
+}
+
+func (rt *Runtime) run(parent context.Context, inv *Invocation) *Outcome {
 	out := &Outcome{Result: json.RawMessage("null"), Logs: []LogLine{}}
+	if err := warm(); err != nil {
+		out.Err = &Error{Kind: KindInternal, Message: "cannot start sandbox: " + firstLine(err.Error())}
+		return out
+	}
+
+	queued := time.Now()
+	release, busy := rt.acquire(parent, inv.Service.ID)
+	if busy != nil {
+		out.Waited, out.Err = time.Since(queued), busy
+		return out
+	}
+	defer release()
+	start := time.Now()
+	out.Waited = start.Sub(queued)
+	if inv.Before != nil && !inv.Before() {
+		out.Stopped = true
+		return out
+	}
 
 	timeout := inv.Timeout
 	if timeout <= 0 {
@@ -279,75 +247,129 @@ func (rt *Runtime) Run(parent context.Context, inv *Invocation) *Outcome {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
-	select {
-	case rt.sem <- struct{}{}:
-		defer func() { <-rt.sem }()
-	case <-ctx.Done():
-		out.Err = ctxError(parent, timeout)
-		out.Duration = time.Since(start)
-		return out
+	r := &run{ctx: ctx, inv: inv, name: moduleName(inv.ScriptName), txs: map[string]*openTx{}}
+	for _, v := range inv.Secrets {
+		r.known.add(v)
 	}
-
-	r := &run{ctx: ctx, inv: inv, txs: map[string]*openTx{}}
-	raw, runErr := r.exec(uint64(rt.memoryLimit))
+	for _, c := range inv.Conns {
+		r.hide(c)
+	}
+	raw, runErr := r.exec(rt)
 	r.cleanup()
 
-	out.Logs = r.logs
+	out.Logs = append(out.Logs, r.logs...)
 	if r.dropped > 0 {
 		out.Logs = append(out.Logs, LogLine{Level: "warn", Msg: fmt.Sprintf("… %d more log lines dropped", r.dropped)})
 	}
 	out.Duration = time.Since(start)
+	out.Changed, out.Lost = r.changed, r.lost
 
-	switch {
-	case runErr != nil:
-		// A deadline is the root cause of whatever else went wrong.
-		if ctx.Err() != nil && runErr.Kind != KindLoad {
-			runErr = ctxError(parent, timeout)
-		}
-		out.Err = runErr
-	default:
-		var env struct {
-			OK  json.RawMessage `json:"ok"`
-			Err *struct {
-				Name    string `json:"name"`
-				Message string `json:"message"`
-				Stack   string `json:"stack"`
-				User    bool   `json:"user"`
-				Code    string `json:"code"`
-			} `json:"err"`
-		}
-		if err := json.Unmarshal([]byte(raw), &env); err != nil {
-			out.Err = &Error{Kind: KindResult, Message: "hook result is not valid JSON"}
-			break
-		}
-		if env.Err != nil {
-			e := &Error{Kind: KindThrow, Name: env.Err.Name, Message: env.Err.Message, Stack: env.Err.Stack, Code: env.Err.Code}
-			switch {
-			case env.Err.User:
-				e.Kind = KindUser
-			case ctx.Err() != nil:
-				e = ctxError(parent, timeout)
-			case env.Err.Name == "InternalError" && strings.Contains(env.Err.Message, "out of memory"):
-				e.Kind = KindMemory
-				e.Message = fmt.Sprintf("memory limit exceeded (%s)", fmtBytes(rt.memoryLimit))
-			case env.Err.Name == "InternalError" && strings.Contains(env.Err.Message, "stack overflow"):
-				e.Kind = KindCrash
-				e.Message = "stack overflow"
-			}
-			out.Err = e
-			break
-		}
-		if len(env.OK) > 0 {
-			out.Result = env.OK
-		}
+	if out.Err = runErr; runErr == nil {
+		out.Result, out.Err = r.outcome(raw)
+	}
+	// Whatever else went wrong is a consequence of these two.
+	switch e := out.Err; {
+	case e == nil:
+	case ctx.Err() != nil && e.Kind != KindLoad && e.Kind != KindUser:
+		out.Err = ctxError(parent, timeout)
+	case r.refused:
+		out.Err = memoryError(rt.memoryLimit)
+		out.Err.Frame = e.Frame
 	}
 
-	// Scrub everything the host generated in this run, plus whatever the
-	// hook itself declared secret.
-	secrets := append([]string(nil), r.secrets...)
-	secrets = append(secrets, declaredSecrets(out.Result)...)
-	out.AddSecrets(secrets...)
+	out.redact(r.known)
 	return out
+}
+
+// acquire waits for a sandbox slot. Waiting has its own bound: it says
+// nothing about the hook, whose clock starts afterwards.
+func (rt *Runtime) acquire(parent context.Context, service string) (release func(), err *Error) {
+	wait := time.NewTimer(rt.slotWait)
+	defer wait.Stop()
+	take := func(slots chan struct{}, busy string) *Error {
+		select {
+		case slots <- struct{}{}:
+			return nil
+		default:
+		}
+		select {
+		case slots <- struct{}{}:
+			return nil
+		case <-wait.C:
+		case <-parent.Done():
+			if !errors.Is(parent.Err(), context.DeadlineExceeded) {
+				return &Error{Kind: KindCanceled, Message: "cancelled"}
+			}
+		}
+		return &Error{Kind: KindBusy, Message: "the hook did not run: " + busy}
+	}
+
+	// The service's own slots come first: its other hooks wait there, and not
+	// in the queue all services share.
+	own := rt.serviceSlots(service)
+	if err := take(own, fmt.Sprintf("%d others of this service were still running", maxServiceSlots)); err != nil {
+		return nil, err
+	}
+	if err := take(rt.sem, fmt.Sprintf("all %d sandbox slots stayed busy", cap(rt.sem))); err != nil {
+		<-own
+		return nil, err
+	}
+	return func() { <-rt.sem; <-own }, nil
+}
+
+func (rt *Runtime) serviceSlots(service string) chan struct{} {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	slots, ok := rt.services[service]
+	if !ok {
+		slots = make(chan struct{}, maxServiceSlots)
+		rt.services[service] = slots
+	}
+	return slots
+}
+
+// outcome decodes the envelope main() produced.
+func (r *run) outcome(raw string) (json.RawMessage, *Error) {
+	none := json.RawMessage("null")
+	if raw == "" {
+		return none, &Error{Kind: KindResult, Message: r.hookName() + " returned a promise that never settles: nothing is left to run that could resolve it"}
+	}
+	var env struct {
+		OK  json.RawMessage `json:"ok"`
+		Err *scriptError    `json:"err"`
+	}
+	if err := json.Unmarshal([]byte(raw), &env); err != nil {
+		return none, &Error{Kind: KindResult, Message: "hook result is not valid JSON"}
+	}
+	if env.Err != nil {
+		e := env.Err.toError(r.name, r.inv.Source, 0)
+		if e.Name == "InternalError" || e.Name == "RangeError" {
+			if strings.Contains(e.Message, "stack overflow") || strings.Contains(e.Message, "Maximum call stack") {
+				return none, &Error{Kind: KindCrash, Message: "stack overflow", Frame: e.Frame}
+			}
+		}
+		switch r.inv.Hook {
+		case HookOptions, HookFind, HookRegister:
+			if e.Kind == KindMissing {
+				e.Kind = KindThrow // these run without an account
+			}
+		}
+		return none, e
+	}
+	if len(env.OK) > maxResultSize {
+		return none, &Error{Kind: KindResult, Message: fmt.Sprintf("%s returned %s of JSON; the limit is %s", r.hookName(), fmtBytes(int64(len(env.OK))), fmtBytes(maxResultSize))}
+	}
+	if len(env.OK) > 0 {
+		return env.OK, nil
+	}
+	return none, nil
+}
+
+func (r *run) hookName() string {
+	if r.inv.Hook == HookAction {
+		return "actions." + r.inv.Action + ".run()"
+	}
+	return r.inv.Hook + "()"
 }
 
 func ctxError(parent context.Context, timeout time.Duration) *Error {
@@ -355,25 +377,6 @@ func ctxError(parent context.Context, timeout time.Duration) *Error {
 		return &Error{Kind: KindCanceled, Message: "cancelled"}
 	}
 	return &Error{Kind: KindTimeout, Message: fmt.Sprintf("timed out after %s", timeout)}
-}
-
-// declaredSecrets extracts `secrets[].value` from a hook result.
-func declaredSecrets(result json.RawMessage) []string {
-	var r struct {
-		Secrets []struct {
-			Value any `json:"value"`
-		} `json:"secrets"`
-	}
-	if json.Unmarshal(result, &r) != nil {
-		return nil
-	}
-	var out []string
-	for _, s := range r.Secrets {
-		if v, ok := s.Value.(string); ok && v != "" {
-			out = append(out, v)
-		}
-	}
-	return out
 }
 
 func fmtBytes(n int64) string {
@@ -406,110 +409,107 @@ func moduleName(name string) string {
 type run struct {
 	ctx     context.Context
 	inv     *Invocation
+	name    string // module name, as it appears in stack traces
 	logs    []LogLine
 	dropped int
 	txs     map[string]*openTx
 	txSeq   int
-	secrets []string
+	// secrets are generated values as text, secretBytes the raw ones, so an
+	// encoding of them made later is recognised too.
+	secrets     []string
+	secretBytes [][]byte
+	// known has the secrets, the credentials of the connections and what
+	// somebody typed into a password field.
+	known   redactor
+	tracked int // bytes of generated secrets in known
+	// changed and lost are for the Outcome.
+	changed bool
+	lost    string
+	refused bool // the sandbox wanted more memory than it may have
+}
+
+// hide keeps the credentials of a connection out of the logs. A login makes
+// new ones, so this has to happen after each request too.
+func (r *run) hide(c connector.Connector) {
+	for _, v := range connector.Secrets(c) {
+		r.known.add(v)
+	}
+}
+
+// note remembers what a call did to the app, whatever the script makes of it.
+func (r *run) note(effect connector.Effect, lost string) {
+	r.changed = r.changed || effect != connector.NoEffect
+	if r.lost == "" {
+		r.lost = lost
+	}
 }
 
 type openTx struct {
-	conn string
-	tx   connector.Tx
+	conn   string
+	tx     connector.Tx
+	writes bool // a statement in it changed something
 }
 
 // exec builds the VM, runs the hook and returns the JSON envelope produced
-// by the prelude. Every qjs call may panic (that is how the library reports
-// traps and a closed module), hence the recover.
-func (r *run) exec(memoryLimit uint64) (result string, rerr *Error) {
+// by main(). Every qjs call may panic (that is how the library reports traps
+// and a closed module), hence the recover.
+func (r *run) exec(rt *Runtime) (result string, rerr *Error) {
 	defer func() {
 		if p := recover(); p != nil {
-			rerr = r.classifyPanic(p, memoryLimit)
+			rerr = classifyPanic(r.ctx, p, rt.memoryLimit)
 		}
 	}()
 
-	wctx := experimental.WithMemoryAllocator(r.ctx, cappedAllocator{limit: memoryLimit})
-	vm, err := qjs.New(vmOptions(wctx))
+	code, rerr := rt.compile(r.ctx, r.name, r.inv.Source)
+	if rerr != nil {
+		return "", rerr
+	}
+	vm, err := newVM(r.ctx, uint64(rt.memoryLimit))
 	if err != nil {
-		if r.ctx.Err() != nil {
-			return "", &Error{Kind: KindTimeout, Message: "timed out before the sandbox started"}
-		}
-		return "", &Error{Kind: KindInternal, Message: "cannot start sandbox: " + firstLine(err.Error())}
+		return "", startError(r.ctx, err)
 	}
 	defer func() {
-		// Closing a module that was torn down by the deadline panics.
-		defer func() { _ = recover() }()
-		vm.Close()
+		r.refused = vm.memory.refused
+		vm.close()
 	}()
 
-	c := vm.Context()
-	c.SetFunc("__bridgerr_host", r.hostFunc)
-
-	if v, err := c.Eval("bridgerr:prelude", qjs.Code(prelude)); err != nil {
-		return "", &Error{Kind: KindInternal, Message: "prelude failed: " + firstLine(err.Error())}
-	} else if v != nil {
-		v.Free()
-	}
-
-	name := moduleName(r.inv.ScriptName)
-	if _, err := c.Load(name, qjs.Code(r.inv.Source)); err != nil {
-		return "", loadError(err)
-	}
-
-	spec, _ := json.Marshal(name)
-	entry := "import * as ns from " + string(spec) + ";\nexport default await globalThis.__bridgerr_main(ns);\n"
-	v, err := c.Eval("bridgerr:entry", qjs.Code(entry), qjs.TypeModule())
+	vm.SetFunc("__bridgerr_host", r.hostFunc)
+	main, err := vm.Eval(preludeName, qjs.Bytecode(boot.prelude))
 	if err != nil {
-		return "", loadError(err)
+		return "", &Error{Kind: KindInternal, Message: "prelude failed: " + firstLine(err.Error())}
 	}
-	defer v.Free()
-	if !v.IsString() {
-		return "", &Error{Kind: KindResult, Message: "hook produced no result"}
+	if _, err := vm.Load(sdkName, qjs.Bytecode(boot.sdk)); err != nil {
+		return "", &Error{Kind: KindInternal, Message: "sdk failed: " + firstLine(err.Error())}
 	}
-	return v.String(), nil
+	if _, err := vm.Load(r.name, qjs.Bytecode(code)); err != nil {
+		return "", loadError(err, r.name, r.inv.Source)
+	}
+
+	// The SDK first: it takes its hand-over global away from the adapter.
+	entry := "import " + jsString(sdkName) + ";\nimport * as ns from " + jsString(r.name) + ";\nexport default ns;\n"
+	ns, err := vm.Eval(entryName, qjs.Code(entry), qjs.TypeModule())
+	if err != nil {
+		return "", loadError(err, r.name, r.inv.Source)
+	}
+	take, err := vm.Invoke(main, vm.NewUndefined(), ns)
+	if err != nil {
+		return "", &Error{Kind: KindInternal, Message: "cannot run the hook: " + firstLine(err.Error())}
+	}
+	// Evaluating anything drains the job queue: promises the hook returned or
+	// left behind run to their end before the outcome is read.
+	if _, err := vm.Eval(entryName, qjs.Code("0")); err != nil {
+		return "", &Error{Kind: KindInternal, Message: "cannot finish the hook: " + firstLine(err.Error())}
+	}
+	result, err = vm.take(take)
+	if err != nil {
+		return "", &Error{Kind: KindInternal, Message: "cannot read the result: " + firstLine(err.Error())}
+	}
+	return result, nil
 }
 
-// loadError describes a failure to parse or initialise the script module.
-func loadError(err error) *Error {
-	msg := strings.TrimSpace(err.Error())
-	first, rest, _ := strings.Cut(msg, "\n")
-	name := ""
-	if i := strings.Index(first, ": "); i > 0 && !strings.ContainsAny(first[:i], " \t") {
-		name = first[:i]
-		first = first[i+2:]
-	}
-	if strings.Contains(msg, "could not load module") || strings.Contains(msg, "fd_prestat") {
-		first = "scripts are single-file ES modules: importing other files is not possible in the sandbox (" + first + ")"
-	}
-	return &Error{Kind: KindLoad, Name: name, Message: first, Stack: strings.TrimSpace(rest)}
-}
-
-func (r *run) classifyPanic(p any, memoryLimit uint64) *Error {
-	msg := fmt.Sprint(p)
-	switch {
-	case r.ctx.Err() != nil || strings.Contains(msg, "context deadline exceeded") || strings.Contains(msg, "context canceled"):
-		return &Error{Kind: KindTimeout, Message: "timed out"}
-	case strings.Contains(msg, "fd_prestat") || strings.Contains(msg, "not a directory"):
-		return &Error{Kind: KindCrash, Message: "the script tried to use the filesystem or import another file, which the sandbox does not allow"}
-	case strings.Contains(msg, "out of memory"):
-		return &Error{Kind: KindMemory, Message: fmt.Sprintf("memory limit exceeded (%s)", fmtBytes(int64(memoryLimit)))}
-	case strings.Contains(msg, "out of bounds memory access") || strings.Contains(msg, "unreachable") || strings.Contains(msg, "stack overflow"):
-		return &Error{Kind: KindCrash, Message: "the script crashed the sandbox (most likely unbounded recursion or memory exhaustion)"}
-	case strings.Contains(msg, "exit_code") || strings.Contains(msg, "module closed"):
-		return &Error{Kind: KindCrash, Message: "the script terminated the sandbox"}
-	}
-	return &Error{Kind: KindInternal, Message: "sandbox failure: " + firstLine(msg)}
-}
-
-func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
-	}
-	if len(s) > 300 {
-		s = s[:300] + "…"
-	}
-	return s
+func jsString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
 
 // cleanup rolls back transactions the script left open.
@@ -533,11 +533,8 @@ func (r *run) log(level, msg string) {
 		r.dropped++
 		return
 	}
-	msg = strings.ToValidUTF8(msg, "\uFFFD")
-	if len(msg) > maxLogLen {
-		msg = msg[:maxLogLen] + "… (truncated)"
-	}
-	r.logs = append(r.logs, LogLine{Level: level, Msg: msg})
+	msg = strings.ToValidUTF8(msg[:min(len(msg), maxLogLen+longestSecret)], "\uFFFD")
+	r.logs = append(r.logs, LogLine{Level: level, Msg: r.known.clean(msg)})
 }
 
 // encodeJSON marshals without HTML escaping.
@@ -550,49 +547,3 @@ func encodeJSON(v any) ([]byte, error) {
 	}
 	return bytes.TrimRight(buf.Bytes(), "\n"), nil
 }
-
-// ---------------------------------------------------------------------------
-// memory ceiling
-// ---------------------------------------------------------------------------
-
-// cappedAllocator backs the sandbox's linear memory with a Go slice that
-// refuses to grow beyond limit. wazero then fails memory.grow, malloc
-// returns NULL and QuickJS raises "out of memory".
-type cappedAllocator struct{ limit uint64 }
-
-func (a cappedAllocator) Allocate(capacity, _ uint64) experimental.LinearMemory {
-	if capacity > a.limit {
-		capacity = a.limit
-	}
-	return &cappedMemory{limit: a.limit, buf: make([]byte, 0, capacity)}
-}
-
-type cappedMemory struct {
-	limit uint64
-	buf   []byte
-}
-
-func (m *cappedMemory) Reallocate(size uint64) []byte {
-	if size > m.limit {
-		return nil
-	}
-	if size <= uint64(cap(m.buf)) {
-		m.buf = m.buf[:size]
-		return m.buf
-	}
-	// Grow geometrically to keep repeated memory.grow calls cheap, but never
-	// reserve more than the limit.
-	next := uint64(cap(m.buf)) * 2
-	if next < size {
-		next = size
-	}
-	if next > m.limit {
-		next = m.limit
-	}
-	nb := make([]byte, size, next)
-	copy(nb, m.buf)
-	m.buf = nb
-	return m.buf
-}
-
-func (m *cappedMemory) Free() { m.buf = nil }

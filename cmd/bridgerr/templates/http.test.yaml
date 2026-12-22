@@ -1,0 +1,95 @@
+# bridgerr test {{.Scenario}}
+script: {{.ID}}.js
+user: { username: Ada, email: ada@example.com }
+
+# What the API answers, here and in bridgerr dev --mock. Every request needs a
+# match, the first one wins.
+fixtures:
+  api:
+    request:
+      - { method: POST, path: /users, status: 201, json: { id: 7 } }
+      - { method: GET, path: /users, json: [] }
+      - { method: GET, path: /users/7, json: { username: ada, email: ada@example.com } }
+      - { method: PATCH, path: /users/7, json: {} }
+      - { method: DELETE, path: /users/7, status: 204 }
+
+steps:
+  - run: register
+    name: refuses a username that is taken
+    fixtures:
+      api: { request: [{ method: GET, path: /users, json: [{ id: 3, username: ada, email: someone@example.com }] }] }
+    expect:
+      userError: /already exists/
+
+  - run: register
+    name: refuses an email address that is taken
+    fixtures:
+      api: { request: [{ method: POST, path: /users, status: 409 }] }
+    expect:
+      userError: /already exists/
+
+  - run: find
+    name: finds nothing while the username is free
+    expect:
+      exists: false
+
+  - run: find
+    name: finds the account an administrator could link instead
+    fixtures:
+      api: { request: [{ method: GET, path: /users, json: [{ id: 3, username: ada, email: someone@example.com }] }] }
+    expect:
+      externalId: 3
+      info: { Email: someone@example.com }
+
+  - run: register
+    name: creates the account
+    expect:
+      externalId: 7
+      info: { Username: ada, Email: ada@example.com }
+      secrets: 1
+
+  - run: status
+
+  - run: action:reset_password
+    expect:
+      message: Your password was changed.
+      secrets: 1
+
+  - run: update
+    name: refuses a name somebody else has
+    user: { username: Grace }
+    fixtures:
+      api: { request: [{ method: PATCH, path: /users/7, status: 409 }] }
+    expect:
+      userError: /already uses "grace"/
+
+  - run: update
+    name: follows a new email address
+    user: { username: Ada, email: lovelace@example.com }
+    expect:
+      info: { Email: lovelace@example.com }
+      calls: [{ method: PATCH, path: /users/7, json: { username: ada, email: lovelace@example.com } }]
+
+  - run: suspend
+    expect:
+      calls: [{ method: PATCH, path: /users/7, json: { disabled: true } }]
+
+  - run: resume
+    expect:
+      calls: [{ method: PATCH, path: /users/7, json: { disabled: false } }]
+
+  - run: action:reset_password
+    name: hands out no password for an account that is gone
+    fixtures:
+      api: { request: [{ method: PATCH, path: /users/7, status: 404 }] }
+    expect:
+      error: /no longer has this account/
+
+  - run: status
+    name: notices an account that is gone
+    fixtures:
+      api: { request: [{ method: GET, path: /users/7, status: 404 }] }
+    expect:
+      exists: false
+
+  - run: delete

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pick a persona</title>
+<style>
+  /* The colours of web/src/styles/tokens.css, and no font of its own: this page stands in
+     for an identity provider, and it has to work in a binary without the web UI. */
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f8cdc8, #2c0c18); --surface: light-dark(#fff, #48182a); --sunken: light-dark(#fbe6e3, #5b2437);
+    --ink: light-dark(#4a0e22, #fbdcd7); --ink-2: light-dark(#6f3042, #dfa9ad);
+    --line-strong: light-dark(#a35c69, #bd7886);
+  }
+  * { box-sizing: border-box; }
+  body { font: 1.0625rem/1.45 system-ui, sans-serif; background: var(--bg); color: var(--ink); max-width: 46rem; margin: 0 auto; padding: 3.5rem 1.25rem; }
+  h1 { font-size: clamp(2rem, 6vw, 3rem); line-height: 1.05; letter-spacing: -.035em; margin: 0 0 .75rem; text-wrap: balance; }
+  p { margin: 0; color: var(--ink-2); }
+  a { color: inherit; text-underline-offset: .2em; }
+  :focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+  ul { list-style: none; margin: 2rem 0 .75rem; padding: .75rem; background: var(--surface); border-radius: 1.75rem; }
+  li a { display: block; padding: .75rem 1rem; border-radius: 1.1rem; text-decoration: none; }
+  li a:focus-visible { outline-offset: -3px; }
+  li b { font-size: 1.15rem; }
+  li span { display: block; color: var(--ink-2); }
+  details { background: var(--surface); border-radius: 1.75rem; padding: 1.25rem 1.75rem; margin-bottom: 1.5rem; }
+  summary { cursor: pointer; font-weight: 700; font-size: 1.15rem; }
+  label { display: block; margin-top: 1rem; font-weight: 600; }
+  label.check { display: inline-block; margin-right: 1.25rem; font-weight: 400; }
+  input[type=checkbox] { accent-color: var(--ink); width: 1.1rem; height: 1.1rem; vertical-align: -.15rem; }
+  input:not([type=checkbox]) { display: block; width: 100%; margin-top: .35rem; min-height: 2.75rem; padding: .5rem .9rem; font: inherit; font-weight: 400; border: 1px solid var(--line-strong); border-radius: .9rem; background: transparent; color: inherit; }
+  button { display: block; margin-top: 1.5rem; min-height: 2.75rem; padding: .5rem 1.25rem; font: inherit; font-weight: 700; border: 0; border-radius: .9rem; background: var(--ink); color: var(--bg); cursor: pointer; }
+  @media (hover: hover) { li a:hover { background: var(--sunken); } }
+</style>
+</head>
+<body>
+<h1>Who are you today?</h1>
+<p>This page of <code>bridgerr dev</code> stands in for your identity provider. It asks for no password.</p>
+<ul>
+{{- range .Cards}}
+  <li><a href="{{.Href}}" data-persona="{{.Username}}"><b>{{.Name}}</b> ({{.Username}})
+    <span>{{.Note}}</span>
+    <span>{{if .Groups}}Groups: {{range $i, $g := .Groups}}{{if $i}}, {{end}}{{$g}}{{end}}{{else}}No groups{{end}}</span></a></li>
+{{- end}}
+</ul>
+<details>
+  <summary>Somebody else</summary>
+  <form method="get" action="/dev/idp/authorize">
+    {{range $k, $v := .Hidden}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
+    <label>Username <input name="custom_username" value="sam" required></label>
+    <label>Name <input name="custom_name" value="Sam Example"></label>
+    <label>Email <input name="custom_email" value="sam@bridgerr.example"></label>
+    <label>Subject. Keep it and change the rest to try a rename. <input name="custom_sub" value="dev-custom"></label>
+    {{range .Groups}}<label class="check"><input type="checkbox" name="custom_group" value="{{.}}"> {{.}}</label>{{end}}
+    <label>More groups, separated by commas <input name="custom_groups"></label>
+    <button>Sign in</button>
+  </form>
+</details>
+<p><a href="{{.Cancel}}">Cancel the sign-in</a></p>
+</body>
+</html>

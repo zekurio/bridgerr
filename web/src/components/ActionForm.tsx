@@ -27,9 +27,10 @@ import {
   SelectValue,
 } from "@ui-sdk/solid/select";
 import { Textarea } from "@ui-sdk/solid/textarea";
-import { createSignal, For, Match, Show, Switch } from "solid-js";
-import { ApiError } from "../api/client";
+import { createSignal, flush, For, Match, Show, Switch } from "solid-js";
+import { ApiError, errorMessage } from "../api/client";
 import type { ActionDef, ActionInputValue, InputField } from "../api/types";
+import { AuditRef } from "./AuditRef";
 import { IconAlert, IconCheck, IconChevronDown, IconEye, IconEyeOff } from "./icons";
 
 type Draft = Record<string, string | boolean | null>;
@@ -81,7 +82,9 @@ function validate(f: InputField, raw: string | boolean | null): string | null {
     } catch {
       re = null; // an invalid pattern is the server's problem; it validates again
     }
-    if (re && !re.test(s)) return `${label} isn't in the expected format.`;
+    const shape = f.description ?? f.placeholder;
+    if (re && !re.test(s))
+      return shape ? `${label} doesn't have the right form: ${shape}` : `${label} doesn't have the right form.`;
   }
   return null;
 }
@@ -98,15 +101,19 @@ function toInput(fields: InputField[], draft: Draft): Record<string, ActionInput
   return out;
 }
 
+/** The rules for a field in words, without what its description says already. */
 function hint(f: InputField): string | null {
   const parts: string[] = [];
+  const said = (n: number | null) => n === null || !!f.description?.includes(String(n));
+  if (f.min !== null || f.max !== null ? said(f.min) && said(f.max) : said(f.min_length) && said(f.max_length))
+    return null;
   if (f.type === "number") {
     if (f.min !== null && f.max !== null) parts.push(`Between ${f.min} and ${f.max}.`);
     else if (f.min !== null) parts.push(`At least ${f.min}.`);
     else if (f.max !== null) parts.push(`At most ${f.max}.`);
   } else if (f.type !== "checkbox" && f.type !== "select") {
     if (f.min_length !== null && f.max_length !== null)
-      parts.push(`${f.min_length}–${f.max_length} characters.`);
+      parts.push(`${f.min_length} to ${f.max_length} characters.`);
     else if (f.min_length !== null) parts.push(`At least ${f.min_length} characters.`);
     else if (f.max_length !== null) parts.push(`Up to ${f.max_length} characters.`);
   }
@@ -118,24 +125,27 @@ export interface ActionFormProps {
   action: ActionDef;
   disabled: boolean;
   /**
-   * Runs the action. Resolving closes the dialog; a rejection the person can
-   * act on (invalid_input, hook_failed) keeps it open and shows the message.
+   * Runs the action. Resolving closes the dialog; a rejection keeps it open with what the
+   * person typed and shows the message. Only the end of the session closes it.
    */
   onRun: (input: Record<string, ActionInputValue>) => Promise<unknown>;
   /** Rendered trigger content (the button label). */
   children: JSX.Element;
-  triggerVariant: string;
+  triggerVariant: string | undefined;
+  triggerSize?: string;
 }
 
 export function ActionForm(props: ActionFormProps) {
   const [open, setOpen] = createSignal(false);
   const [draft, setDraft] = createSignal<Draft>({});
   const [errors, setErrors] = createSignal<Record<string, string>>({});
-  const [formError, setFormError] = createSignal("");
+  const [formError, setFormError] = createSignal<{ message: string; auditId?: number } | null>(null);
   const [submitting, setSubmitting] = createSignal(false);
   let inFlight = false; // plain flag: signal reads lag writes until flush
+  let problem: HTMLDivElement | undefined;
 
   const setValue = (name: string, value: string | boolean | null) => {
+    if (inFlight) return;
     setDraft((d) => ({ ...d, [name]: value }));
     setErrors((e) => {
       if (!(name in e)) return e;
@@ -156,39 +166,40 @@ export function ActionForm(props: ActionFormProps) {
       if (msg) errs[f.name] = msg;
     }
     setErrors(errs);
-    setFormError("");
+    setFormError(null);
+    const form = e.currentTarget as HTMLFormElement;
+    const focusField = (f: InputField) => {
+      flush();
+      form
+        .querySelector<HTMLElement>(`[data-field="${CSS.escape(f.name)}"] :is(input,textarea,button)`)
+        ?.focus();
+    };
     const firstBad = fields.find((f) => errs[f.name]);
-    if (firstBad) {
-      const form = e.currentTarget as HTMLFormElement;
-      queueMicrotask(() =>
-        form
-          .querySelector<HTMLElement>(`[data-field="${CSS.escape(firstBad.name)}"] :is(input,textarea,button)`)
-          ?.focus(),
-      );
-      return;
-    }
+    if (firstBad) return focusField(firstBad);
     inFlight = true;
     setSubmitting(true);
     try {
       await props.onRun(toInput(fields, d));
       setOpen(false);
     } catch (err) {
-      if (err instanceof ApiError && err.code === "invalid_input") {
-        setFormError(err.message);
-        // The message names the field; mark it when we can tell which one.
-        const lower = err.message.toLowerCase();
-        const hit = fields.find(
-          (f) => lower.includes(f.name.toLowerCase()) || lower.includes(f.label.toLowerCase()),
-        );
-        if (hit) setErrors((x) => ({ ...x, [hit.name]: err.message }));
-      } else if (err instanceof ApiError && err.code === "hook_failed") {
-        // The adapter refused, typically with a message meant for the person
-        // ("That title is reserved."). Keep what they typed.
-        setFormError(
-          err.auditId !== undefined ? `${err.message} (Reference: audit #${err.auditId})` : err.message,
-        );
-      } else {
+      if (err instanceof ApiError && err.status === 401) {
         setOpen(false);
+        return;
+      }
+      const message = errorMessage(err);
+      // The message about a field names it.
+      const lower = message.toLowerCase();
+      const hit =
+        err instanceof ApiError && err.code === "invalid_input"
+          ? fields.find((f) => lower.includes(f.name.toLowerCase()) || lower.includes(f.label.toLowerCase()))
+          : undefined;
+      if (hit) {
+        setErrors({ [hit.name]: message });
+        focusField(hit);
+      } else {
+        setFormError({ message, auditId: err instanceof ApiError ? err.auditId : undefined });
+        flush();
+        problem?.focus();
       }
     } finally {
       inFlight = false;
@@ -208,7 +219,7 @@ export function ActionForm(props: ActionFormProps) {
         if (next) {
           setDraft(initialDraft(props.action.inputs));
           setErrors({});
-          setFormError("");
+          setFormError(null);
         }
         setOpen(next);
       }}
@@ -217,7 +228,12 @@ export function ActionForm(props: ActionFormProps) {
         if (!isOpen) setDraft({});
       }}
     >
-      <DialogTrigger class="btn" data-variant={props.triggerVariant} disabled={props.disabled}>
+      <DialogTrigger
+        class="btn"
+        data-variant={props.triggerVariant}
+        data-size={props.triggerSize}
+        disabled={props.disabled}
+      >
         {props.children}
       </DialogTrigger>
       <DialogBackdrop class="dialog-backdrop" />
@@ -226,12 +242,30 @@ export function ActionForm(props: ActionFormProps) {
         <DialogDescription class="dialog-desc">
           {props.action.description ?? `Runs on your ${props.serviceName} account.`}
         </DialogDescription>
-        <form class="mt-4 grid gap-4" novalidate onSubmit={submit}>
+        <form class="mt-4 grid gap-4" novalidate aria-busy={submitting() ? "true" : undefined} onSubmit={submit}>
           <Show when={formError()}>
-            <div class="callout flex gap-2" data-tone="danger" role="alert">
-              <IconAlert class="mt-0.5 size-4 flex-none text-danger" />
-              <span>{formError()}</span>
-            </div>
+            {(error) => (
+              <div
+                ref={(el) => (problem = el)}
+                tabindex={-1}
+                class="callout flex gap-2"
+                data-tone="danger"
+                role="alert"
+              >
+                <IconAlert class="mt-0.5 size-4 flex-none text-danger" />
+                <span>
+                  {error().message}
+                  <Show when={error().auditId}>
+                    {(id) => (
+                      <>
+                        {" "}
+                        (Reference: <AuditRef id={id()} />)
+                      </>
+                    )}
+                  </Show>
+                </span>
+              </div>
+            )}
           </Show>
           <For each={props.action.inputs}>
             {(f) => (
@@ -239,7 +273,7 @@ export function ActionForm(props: ActionFormProps) {
                 field={f}
                 value={draft()[f.name] ?? null}
                 error={errors()[f.name]}
-                disabled={submitting()}
+                readonly={submitting()}
                 onChange={(v) => setValue(f.name, v)}
               />
             )}
@@ -255,7 +289,7 @@ export function ActionForm(props: ActionFormProps) {
               </p>
             )}
           </Show>
-          <div class="mt-1 flex flex-wrap justify-end gap-2">
+          <div class="dialog-actions">
             <DialogClose class="btn" disabled={submitting()}>
               Cancel
             </DialogClose>
@@ -282,7 +316,8 @@ function FormField(props: {
   field: InputField;
   value: string | boolean | null;
   error: string | undefined;
-  disabled: boolean;
+  /** While the action runs. A disabled field would lose the focus. */
+  readonly: boolean;
   onChange: (v: string | boolean | null) => void;
 }) {
   const f = () => props.field;
@@ -291,7 +326,6 @@ function FormField(props: {
     <Field
       name={props.field.name}
       invalid={props.error ? true : false}
-      disabled={props.disabled}
       data-field={props.field.name}
     >
       <Switch>
@@ -314,7 +348,8 @@ function FormField(props: {
           <FieldLabel class="field-label">
             {props.field.label}
             <Show when={!props.field.required}>
-              <span class="ms-1.5 font-normal text-ink-3">optional</span>
+              {" "}
+              <span class="font-normal text-ink-3">optional</span>
             </Show>
           </FieldLabel>
         </Match>
@@ -354,6 +389,7 @@ function FormField(props: {
             value={typeof props.value === "string" ? props.value : ""}
             onValueChange={(v) => props.onChange(v)}
             required={props.field.required}
+            readOnly={props.readonly}
             autoComplete="off"
             class="relative"
           >
@@ -381,6 +417,7 @@ function FormField(props: {
             required={props.field.required}
             placeholder={props.field.placeholder ?? undefined}
             maxlength={props.field.max_length ?? undefined}
+            readonly={props.readonly}
             autoResize
           />
         </Match>
@@ -396,6 +433,7 @@ function FormField(props: {
             min={props.field.min ?? undefined}
             max={props.field.max ?? undefined}
             maxlength={props.field.max_length ?? undefined}
+            readonly={props.readonly}
             autocomplete="off"
           />
         </Match>

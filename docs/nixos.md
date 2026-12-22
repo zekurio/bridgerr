@@ -10,7 +10,7 @@ The flake at the repository root supports `x86_64-linux` and `aarch64-linux`.
 | `nixosModules.default` / `.bridgerr` | `services.bridgerr` NixOS module (`nix/module.nix`). |
 | `overlays.default` | Adds `pkgs.bridgerr`. |
 | `devShells.<system>.default` | Go, gopls, Node.js 24, sqlite3, psql, yq, jq, curl, nixfmt (`CGO_ENABLED=0`). |
-| `checks.<system>.*` | Package build with `go test ./...`, module evaluation check, and a NixOS VM test. |
+| `checks.<system>.*` | The package build with `go test ./...`, the same tests with the docs, the examples and TypeScript present, an evaluation of the module, and a NixOS VM test. |
 | `formatter.<system>` | `nixfmt-tree` (`nix fmt`). |
 
 ## Binary cache
@@ -173,7 +173,18 @@ services.bridgerr.services.invidious = {
 
 The systemd unit runs `bridgerr validate --config /etc/bridgerr/config.yaml` as `ExecStartPre=`, so broken configs or scripts fail startup cleanly with output in `journalctl -u bridgerr`. Set `validateConnections = true;` to pass `--connections` there as well.
 
+`systemctl reload bridgerr` reads the adapter scripts again without signing anybody out. That helps with scripts you keep outside the Nix store. A script that does not load is reported in the log, and the version that was running stays in use.
+
 By default the unit uses `DynamicUser = true`, `StateDirectory = "bridgerr"` (database at `/var/lib/bridgerr/bridgerr.db`), `ProtectSystem = "strict"`, `ProtectHome = true`, and `RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" ]`.
+
+The unit may use 1 GiB of memory (`MemoryMax`), and `GOMEMLIMIT` makes bridgerr clean up before it gets there. That is enough for eight hooks at the default `runtime.memory_limit` next to the largest password hash. If you raise that setting, raise both:
+
+```nix
+systemd.services.bridgerr = {
+  serviceConfig.MemoryMax = "4G";
+  environment.GOMEMLIMIT = "3500MiB";
+};
+```
 
 `MemoryDenyWriteExecute` is intentionally `false`. QuickJS runs on wazero's optimizing WebAssembly compiler, which emits executable code at runtime. Enabling `MemoryDenyWriteExecute` breaks every adapter load with `permission denied`.
 
@@ -183,4 +194,4 @@ Granting access to local app resources:
 - **App SQLite file**: add the app's group to `supplementaryGroups` and its parent directory to `readWritePaths` (SQLite needs directory write access for WAL and journal files).
 - **Fixed system user**: set `services.bridgerr.user` (setting `"bridgerr"` creates the user automatically; any other name must already exist) and optionally `group`.
 
-Additional module options: `logLevel`, `logFormat`, `openFirewall`, `environmentFile`, and `configFile` (replaces generated `settings` with your own YAML file).
+Additional module options: `logLevel`, `logFormat`, `openFirewall`, `environmentFile`, and `configFile` (replaces generated `settings` with your own YAML file). Give the last two as strings. A Nix path would copy the file into the world-readable store, so `environmentFile` refuses one and `configFile` warns.

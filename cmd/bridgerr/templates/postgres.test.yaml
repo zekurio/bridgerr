@@ -1,0 +1,82 @@
+# bridgerr test {{.Scenario}}
+script: {{.ID}}.js
+user: { username: Ada, email: ada@example.com }
+
+# What the database answers, here and in bridgerr dev --mock. Every statement
+# needs a match, the first one wins.
+fixtures:
+  db:
+    query:
+      - { match: ^SELECT 1 AS taken, rows: [] }
+      - { match: ^SELECT id, rows: [] }
+      - { match: ^INSERT INTO users, rows: [{ id: 7 }] }
+      - { match: "^SELECT username, email FROM users", rows: [{ username: ada, email: ada@example.com }] }
+    exec:
+      - { match: ^UPDATE users SET, rowsAffected: 1 }
+      - { match: ^DELETE FROM users, rowsAffected: 1 }
+
+steps:
+  - run: register
+    name: refuses a username that is taken
+    fixtures:
+      db: { query: [{ match: ^SELECT 1 AS taken, rows: [{ taken: 1 }] }] }
+    expect:
+      userError: /already exists/
+
+  - run: find
+    name: finds nothing while the username is free
+    expect:
+      exists: false
+
+  - run: find
+    name: finds the account an administrator could link instead
+    fixtures:
+      db: { query: [{ match: ^SELECT id, rows: [{ id: 3, username: ada, email: someone@example.com }] }] }
+    expect:
+      externalId: 3
+      info: { Email: someone@example.com }
+
+  - run: register
+    name: creates the account
+    expect:
+      externalId: 7
+      info: { Username: ada, Email: ada@example.com }
+      secrets: 1
+
+  - run: status
+
+  - run: action:reset_password
+    expect:
+      message: Your password was changed.
+      secrets: 1
+
+  - run: update
+    name: follows a new email address
+    user: { email: lovelace@example.com }
+    expect:
+      info: { Email: lovelace@example.com }
+      calls: [{ match: ^UPDATE users SET username, params: [ada, lovelace@example.com, 7] }]
+
+  - run: suspend
+    expect:
+      calls: [{ match: ^UPDATE users SET disabled = true, params: [7] }]
+
+  - run: resume
+    expect:
+      calls: [{ match: ^UPDATE users SET disabled = false, params: [7] }]
+
+  - run: action:reset_password
+    name: hands out no password for an account that is gone
+    fixtures:
+      db: { exec: [{ match: ^UPDATE users SET password, rowsAffected: 0 }] }
+    expect:
+      error: /no longer has this account/
+
+  - run: status
+    name: notices an account that is gone
+    fixtures:
+      db: { query: [{ match: ^SELECT username, rows: [] }] }
+    expect:
+      exists: false
+
+  - run: delete
