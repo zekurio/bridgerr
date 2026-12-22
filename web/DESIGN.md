@@ -23,7 +23,7 @@ tile, small, is the status everywhere else: in lists, in the people grid, in the
 The shapes differ, so a state never depends on colour.
 
 **The title says what matters.** When something failed, the title of the page is that:
-"Gullwire needs another try". Otherwise it is whose page it is: "Milo's apps".
+"Gullwire needs attention". Otherwise it is whose page it is: "Milo's apps".
 
 **The bridge is the logo**, two r's facing each other across a river, and nothing else. Its leaves
 lift while bridgerr starts or hands you over to the identity provider.
@@ -74,9 +74,10 @@ under `prefers-reduced-motion`.
 ## Words
 
 - Say "app" to people and "service" to administrators, who write `services:` in a file.
+- Keep copy terse. Cut subtitles, throat-clearing, and filler that restates the heading or controls.
 - "Set up", "Open", "Try again", "Check now", "Delete account". A button keeps its verb in the
-  toast: "Your Pagemoth account is ready".
-- An error says what didn't work and what to do. It doesn't apologise.
+  toast: "Pagemoth account ready".
+- An error says what failed and what to do. It doesn't apologise.
 - Sentence case. No exclamation marks, no em dashes, no "successfully".
 - The interface is English, so dates are too, whatever language the browser is set to.
 

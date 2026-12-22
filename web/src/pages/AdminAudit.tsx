@@ -85,8 +85,8 @@ function missingIn(d: Pick<Loaded, "of" | "entries">): string | null {
   if (!wanted || d.entries.some((e) => e.id === wanted)) return null;
   const newest = d.entries[0]?.id;
   return newest && newest < wanted
-    ? `There is no entry ${wanted} yet. The newest is ${newest}.`
-    : `Entry ${wanted} is no longer in the log. bridgerr removes old entries after the time set by database.audit_retention.`;
+    ? `Entry #${wanted} doesn't exist (newest is #${newest}).`
+    : `Entry #${wanted} was pruned by audit retention.`;
 }
 
 const isNarrowed = (view: AuditView) => Object.values(view).some(Boolean);
@@ -309,18 +309,16 @@ export function AdminAudit() {
 
   return (
     <Show when={!forbidden()} fallback={<NotAuthorised />}>
-      <PageHeader title="Audit log" aside={<EntryFinder />}>
-        What people, administrators, the identity provider and bridgerr did, newest first.
-      </PageHeader>
+      <PageHeader title="Audit log" aside={<EntryFinder />} />
 
       <div
         role="search"
-        aria-label="Filter the audit log"
+        aria-label="Filter audit log"
         class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9.25rem),1fr))] items-end gap-3"
       >
         <FilterSelect
           label="Person"
-          any="Anybody"
+          any="Any"
           value={view().user}
           options={(users.data()?.users ?? []).map((u) => ({
             value: u.sub,
@@ -330,14 +328,14 @@ export function AdminAudit() {
         />
         <FilterSelect
           label="Service"
-          any="Any service"
+          any="Any"
           value={view().service}
           options={serviceList().map((s) => ({ value: s.id, label: s.name }))}
           onChange={(service) => narrow({ service })}
         />
         <FilterSelect
           label="Event"
-          any="Any event"
+          any="Any"
           value={view().event}
           valueLabel={(v) =>
             eventKindLabel(v, serviceList().find((s) => s.id === view().service)?.actions)
@@ -347,23 +345,23 @@ export function AdminAudit() {
         />
         <FilterSelect
           label="Outcome"
-          any="Any outcome"
+          any="Any"
           value={view().outcome}
           options={[
-            { value: "ok", label: "Succeeded" },
+            { value: "ok", label: "OK" },
             { value: "error", label: "Failed" },
             { value: "skipped", label: "Skipped" },
           ]}
           onChange={(outcome) => narrow({ outcome: outcome as AuditOutcome | undefined })}
         />
         <FilterSelect
-          label="Started by"
-          any="Anybody"
+          label="Actor"
+          any="Any"
           value={view().actor}
           options={[
-            { value: "user", label: "The person" },
-            { value: "admin", label: "An administrator" },
-            { value: "scim", label: "The identity provider" },
+            { value: "user", label: "User" },
+            { value: "admin", label: "Admin" },
+            { value: "scim", label: "Identity provider" },
             { value: "system", label: "bridgerr" },
           ]}
           onChange={(actor) => narrow({ actor: actor as AuditActorType | undefined })}
@@ -373,10 +371,10 @@ export function AdminAudit() {
       <Show when={isNarrowed(view())}>
         <p class="m-0 px-1 py-1">
           <Show when={!missingEntry() && data()?.of.entry}>
-            {(n) => <>Entry {n()} and what happened around it. </>}
+            {(n) => <>Around entry #{n()}. </>}
           </Show>
           <a class="link link-alone" href="/admin/audit" onClick={linkClick}>
-            Show the whole log
+            Clear filters
           </a>
         </p>
       </Show>
@@ -389,7 +387,7 @@ export function AdminAudit() {
           {(f) => <ErrorState error={f().error} onRetry={() => load(search() ?? "")} />}
         </Match>
         <Match when={loading()}>
-          <Loading label="Loading the audit log" rows={6} />
+          <Loading label="Loading audit log" rows={6} />
         </Match>
         <Match when={data()}>
           {(d) => (
@@ -401,17 +399,13 @@ export function AdminAudit() {
                 when={entries().length > 0}
                 fallback={
                   <Show when={!missingEntry()}>
-                    <Empty title={isNarrowed(d().of) ? "Nothing matches" : "Nothing has happened yet"}>
-                      {isNarrowed(d().of)
-                        ? "No entry fits all of these filters."
-                        : "Sign-ins, account changes and checks appear here."}
-                    </Empty>
+                    <Empty title={isNarrowed(d().of) ? "No matching entries" : "No activity yet"} />
                   </Show>
                 }
               >
                 <Show when={d().newer}>
                   <Button class="btn mb-4" onClick={loadNewer}>
-                    Load newer entries
+                    Load newer
                   </Button>
                 </Show>
                 <For each={days()} keyed={(day) => day.key}>
@@ -451,7 +445,7 @@ export function AdminAudit() {
                 </For>
                 <Show
                   when={d().older !== null}
-                  fallback={<p class="m-0 text-ink-2">This is where the log begins.</p>}
+                  fallback={<p class="m-0 text-ink-2">End of log.</p>}
                 >
                   <Button class="btn" pendingAnnouncement="Loading older entries" onClick={loadOlder}>
                     {(s) => (
@@ -459,7 +453,7 @@ export function AdminAudit() {
                         <Show when={s.pending}>
                           <span class="spinner" aria-hidden="true" />
                         </Show>
-                        Load older entries
+                        Load older
                       </>
                     )}
                   </Button>
@@ -468,7 +462,7 @@ export function AdminAudit() {
               <Show when={moreError()}>
                 {(error) => (
                   <div class="mt-4">
-                    <ErrorState title="Couldn't load more entries" error={error()} />
+                    <ErrorState title="Couldn't load entries" error={error()} />
                   </div>
                 )}
               </Show>
@@ -496,7 +490,7 @@ function EntryFinder() {
       }}
     >
       <Field invalid={invalid()} class="w-40">
-        <FieldLabel class="field-label">Entry number</FieldLabel>
+        <FieldLabel class="field-label">Entry #</FieldLabel>
         <Input
           class="field-input"
           placeholder="audit #123"
@@ -509,11 +503,11 @@ function EntryFinder() {
           }}
         />
         <Show when={invalid()}>
-          <FieldError class="field-error">Type a number, such as 123.</FieldError>
+          <FieldError class="field-error">Enter a number.</FieldError>
         </Show>
       </Field>
       <button type="submit" class="btn">
-        Find entry
+        Find
       </button>
     </form>
   );

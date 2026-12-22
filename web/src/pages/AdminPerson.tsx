@@ -121,23 +121,21 @@ function Person(props: { sub: string; onChange: () => void }) {
       const left = user.links.filter(needsAttention).length;
       // The row of the account says what to do about it.
       const alone = user.links.filter((l) => l.message).map((l) => l.service_name);
-      if (left === 0) notify.success(`Checked ${who}'s accounts`, "Nothing needs attention.");
+      if (left === 0) notify.success(`Checked ${who}`, "All accounts OK.");
       else
         notify.info(
-          `Checked ${who}'s accounts`,
-          `${plural(left, "account still needs", "accounts still need")} attention.` +
-            (alone.length > 0
-              ? ` bridgerr left ${alone.join(" and ")} alone, because the setup there didn't finish.`
-              : ""),
+          `Checked ${who}`,
+          `${plural(left, "issue")} remaining.` +
+            (alone.length > 0 ? ` Skipped unfinished setup: ${alone.join(", ")}.` : ""),
         );
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return;
       if (err instanceof ApiError && err.status === 404) {
-        notify.info(`${who} is gone`, err.message);
+        notify.info(`${who} removed`, err.message);
         void query.reload().then(rescueFocus);
         return;
       }
-      notify.error(err, `Couldn't check ${who}'s accounts`);
+      notify.error(err, `Couldn't check ${who}`);
     } finally {
       checkingNow = false;
       setChecking(false);
@@ -168,23 +166,23 @@ function Person(props: { sub: string; onChange: () => void }) {
       <Show when={!failure(403)}>
         <p class="m-0 mb-4">
           <a class="link link-alone" href="/admin" onClick={linkClick}>
-            All people
+            People
           </a>
         </p>
       </Show>
       <Switch>
         <Match when={query.state().status === "loading"}>
-          <Loading label="Loading this person" rows={5} />
+          <Loading label="Loading person" rows={5} />
         </Match>
         <Match when={failure(403)}>
           <NotAuthorised />
         </Match>
         <Match when={failure(404)}>
-          <PageHeader title="Nobody here" />
-          <Empty title="bridgerr has no record of this person">
+          <PageHeader title="Person not found" />
+          <Empty title="No record for this user">
             <p class="m-0">
-              Somebody the identity provider removed disappears from bridgerr together with their last
-              account. What happened to them is still in the audit log.
+              Removed users are cleared once their last account is unlinked. History stays in the
+              audit log.
             </p>
             <div class="mt-4">
               <AuditLink sub={props.sub} />
@@ -195,7 +193,7 @@ function Person(props: { sub: string; onChange: () => void }) {
           {(s) => (
             <>
               <PageHeader title="Person" />
-              <ErrorState title="Couldn't load this person" error={s().error} onRetry={query.reload} />
+              <ErrorState title="Couldn't load person" error={s().error} onRetry={query.reload} />
             </>
           )}
         </Match>
@@ -218,12 +216,12 @@ function Person(props: { sub: string; onChange: () => void }) {
                           aria-describedby={checkable(d()) ? undefined : "check-why"}
                           onClick={() => void checkAll(who())}
                         >
-                          Check everything now
+                          Check all
                         </Button>
                       </div>
                       <Show when={!checkable(d())}>
                         <span id="check-why" class="text-ink-2">
-                          There is no account to check.
+                          No accounts to check.
                         </span>
                       </Show>
                     </div>
@@ -231,14 +229,14 @@ function Person(props: { sub: string; onChange: () => void }) {
                 >
                   <span class="wrap-anywhere">
                     {user().username}
-                    <Show when={user().email}>, {user().email}</Show>
-                    <Show when={unverifiedEmail(user())}> (not verified)</Show>
+                    <Show when={user().email}> · {user().email}</Show>
+                    <Show when={unverifiedEmail(user())}> (unverified)</Show>
                   </span>
-                  ,{" "}
-                  <Show when={user().last_login_at} fallback="never signed in">
+                  {" · "}
+                  <Show when={user().last_login_at} fallback="Never signed in">
                     {(at) => (
                       <>
-                        signed in <RelTime iso={at()} />
+                        Signed in <RelTime iso={at()} />
                       </>
                     )}
                   </Show>
@@ -250,10 +248,9 @@ function Person(props: { sub: string; onChange: () => void }) {
                   <p class="callout mt-0 mb-4" data-tone="warn">
                     <Show
                       when={user().deleted}
-                      fallback="The identity provider has deactivated this person. They have no access to any service until it activates them again."
+                      fallback="Deactivated in identity provider. No service access."
                     >
-                      The identity provider has removed this person. bridgerr keeps the record until
-                      their last account is deleted or disconnected.
+                      Removed in identity provider. Cleared once all accounts are removed.
                     </Show>
                   </p>
                 </Show>
@@ -263,9 +260,7 @@ function Person(props: { sub: string; onChange: () => void }) {
                     <Show
                       when={d().order.length > 0}
                       fallback={
-                        <p class="m-0 mt-2 text-ink-2">
-                          {who()} has no accounts and no access to any service.
-                        </p>
+                        <p class="m-0 mt-2 text-ink-2">No accounts or service access.</p>
                       }
                     >
                       <ul class="accounts">
@@ -315,7 +310,7 @@ function keepFocus(service: string): void {
 function AuditLink(props: { sub: string }) {
   return (
     <a class="btn" href={`/admin/audit?user=${encodeURIComponent(props.sub)}`} onClick={linkClick}>
-      Their audit log
+      Audit log
     </a>
   );
 }
@@ -361,8 +356,7 @@ function AboutPerson(props: { user: AdminUser; services: AdminService[] }) {
       <section aria-labelledby="record-h">
         <h2 id="record-h">Record</h2>
         <p class="m-0 text-ink-2">
-          {u().source === "scim" ? "Kept up to date through SCIM" : "Taken from their last sign-in"}, changed{" "}
-          <RelTime iso={u().updated_at} />.
+          {u().source === "scim" ? "SCIM" : "Sign-in"} · updated <RelTime iso={u().updated_at} />
         </p>
         <p class="m-0 mt-1 text-ink-2">
           Subject <code class="text-ink wrap-anywhere">{u().sub}</code>
@@ -437,7 +431,7 @@ function AccountRow(props: {
           <span class="account-state">
             <StatusBadge status={props.link?.status ?? "unlinked"} held={props.link?.held} />
             <Show when={props.link && !props.link.has_access && props.link.status === "active"}>
-              <span>without access</span>
+              <span>no access</span>
             </Show>
             <Show when={props.link && accountName(props.link)}>
               {(name) => (
@@ -447,7 +441,7 @@ function AccountRow(props: {
               )}
             </Show>
             <Show when={props.service?.load_error}>
-              <span>adapter doesn't load</span>
+              <span>adapter error</span>
             </Show>
           </span>
           <IconChevronDown class="account-chevron" />
@@ -505,7 +499,7 @@ function Trouble(props: {
   const a = () => props.account;
   const l = () => a().link;
   const headline = () => {
-    if (l().status === "suspended") return `${a().who} has access again, but the account couldn't be resumed`;
+    if (l().status === "suspended") return "Access restored, resume failed";
     const what = whatHappened(a());
     return `${what.possessive ? "The" : a().who} ${what.text}`;
   };
@@ -567,8 +561,8 @@ function NoAccount(props: {
         <Show when={!s().load_error} fallback={<BrokenAdapter service={s()} />}>
           <p class="m-0 max-w-[65ch] text-ink-2">
             {s().provision === "auto"
-              ? "bridgerr sets this account up at the next check."
-              : `${props.who} has access and can set the account up on their own page.`}
+              ? "Auto-provisioned on next check."
+              : "User can set up on their own."}
           </p>
           <ConnectAccount
             sub={props.user.sub}
@@ -586,9 +580,9 @@ function NoAccount(props: {
 function BrokenAdapter(props: { service: AdminService }) {
   return (
     <p class="m-0 max-w-[65ch]">
-      The adapter doesn't load, so bridgerr can't do anything in {props.service.name}.{" "}
+      Adapter failed to load.{" "}
       <a class="link" href={`/admin/services/${encodeURIComponent(props.service.id)}`} onClick={linkClick}>
-        See the service
+        View service
       </a>
     </p>
   );
@@ -596,25 +590,21 @@ function BrokenAdapter(props: { service: AdminService }) {
 
 /** Why a working or suspended account is in its state, as far as the state alone doesn't say it. */
 function reason(a: Account): string {
-  const { link: l, who, service } = a;
+  const { link: l, service } = a;
   if (needsAttention(l)) return "";
-  if (isBareHold(l)) return `There is no account, and an administrator's hold keeps ${who} from setting one up.`;
-  if (!service) return `${appName(a)} is no longer in the configuration, so bridgerr can only forget the account.`;
+  if (isBareHold(l)) return "On hold by admin.";
+  if (!service) return "Service removed from config.";
   if (l.status === "suspended") {
     if (l.delete_at)
-      return `${who} has no access. The account will be deleted ${dueTime(l.delete_at)}, unless they regain it before.${
-        l.held ? " An administrator's hold keeps them out in any case." : ""
+      return `No access. Deletes ${dueTime(l.delete_at)} unless access returns.${
+        l.held ? " Also held by admin." : ""
       }`;
     if (l.held)
-      return l.has_access
-        ? "It stays suspended until an administrator resumes it."
-        : `It stays suspended until an administrator resumes it. ${who} also has no access.`;
-    return l.has_access ? "" : `${who} has no access. The account comes back when they regain it.`;
+      return l.has_access ? "Held by admin." : "Held by admin. No access.";
+    return l.has_access ? "" : "No access. Resumes when access returns.";
   }
   if (l.has_access) return "";
-  return service.on_revoke === "ignore"
-    ? `${who} has no access, but ${service.name} is configured to leave accounts alone, so this one still works.`
-    : "";
+  return service.on_revoke === "ignore" ? "No access. Kept active (on_revoke: ignore)." : "";
 }
 
 const host = (url: string) => {
@@ -696,9 +686,9 @@ function Details(props: { account: Account; ops: LinkOps; fixed: string[] }) {
       </Show>
 
       <dl class="kv">
-        <dt>Account id</dt>
+        <dt>Account ID</dt>
         <dd>
-          <Show when={l().external_id} fallback={<span class="text-ink-2">None yet</span>}>
+          <Show when={l().external_id} fallback={<span class="text-ink-2">None</span>}>
             <code>{l().external_id}</code>
           </Show>
         </dd>
@@ -706,7 +696,7 @@ function Details(props: { account: Account; ops: LinkOps; fixed: string[] }) {
         <dd>
           <RelTime iso={l().last_synced_at} />
         </dd>
-        <dt>In bridgerr since</dt>
+        <dt>Created</dt>
         <dd>{absoluteTime(l().created_at)}</dd>
         <For each={l().info} keyed={(i) => i.label}>
           {(i) => (
@@ -721,7 +711,7 @@ function Details(props: { account: Account; ops: LinkOps; fixed: string[] }) {
       {/* For the other two, bridgerr itself found out. */}
       <Show when={l().error_kind !== "missing" && l().status !== "out_of_sync" && l().last_error}>
         <div>
-          <h4 class="m-0 font-semibold">What the adapter reported</h4>
+          <h4 class="m-0 font-semibold">Adapter error</h4>
           <pre class="callout mt-2 mb-0 max-h-48 overflow-auto whitespace-pre-wrap wrap-anywhere" tabindex={0}>
             {l().last_error}
           </pre>
@@ -752,13 +742,9 @@ function Options(props: { link: AdminLink; app: string }) {
     <Show when={keys().length > 0}>
       <div>
         <h4 class="m-0 font-semibold">Options</h4>
-        <p class="m-0 text-ink-2">
-          {!applied()
-            ? "What the account is set to when the setup works."
-            : wanted()
-              ? "What the account was last set to, and what the identity provider wants now."
-              : "What the account was last set to. The identity provider wants the same."}
-        </p>
+        <Show when={!applied()}>
+          <p class="m-0 text-ink-2">Applied on next setup.</p>
+        </Show>
         <div class="relative mt-2 overflow-x-auto" tabindex={0} role="region" aria-label={`Options in ${props.app}`}>
           <table class="w-full border-collapse">
             <thead>

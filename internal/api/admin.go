@@ -308,11 +308,11 @@ func (a *API) adminReconcileUser(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		for i, l := range v.Links {
 			if slices.Contains(unfinished, l.ServiceID) {
-				v.Links[i].Message = strPtr("Left alone: setting up this account did not finish, so the app may already have one. Connect it if there is one. If there is none, try again on this account.")
+				v.Links[i].Message = strPtr("Left alone: unfinished setup. Connect existing account or retry.")
 			}
 		}
 	}
-	a.writeAdminUser(w, v, err, "The user was removed at the identity provider and held no more accounts, so the record is gone.")
+	a.writeAdminUser(w, v, err, "User removed at identity provider with no remaining accounts.")
 }
 
 // ---------------------------------------------------------------------------
@@ -492,9 +492,9 @@ func waitingNote(n int) string {
 	case 0:
 		return ""
 	case 1:
-		return fmt.Sprintf("The owner will see the new one-time secret at their next visit. It waits for %d days, or until bridgerr restarts.", days)
+		return fmt.Sprintf("One-time secret ready for next visit (expires in %d days or on restart).", days)
 	}
-	return fmt.Sprintf("The owner will see %d new one-time secrets at their next visit. They wait for %d days, or until bridgerr restarts.", n, days)
+	return fmt.Sprintf("%d one-time secrets ready for next visit (expire in %d days or on restart).", n, days)
 }
 
 // ---------------------------------------------------------------------------

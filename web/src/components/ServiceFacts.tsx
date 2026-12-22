@@ -13,10 +13,10 @@ export async function lookAgain(query: Query<AdminServiceList>, id: string): Pro
     const fresh = await api.admin.services();
     query.set(() => fresh);
     const s = fresh.services.find((x) => x.id === id);
-    if (s?.load_error) notify.info(`${s.name} still doesn't load`);
-    else if (s) notify.success(`${s.name} loads again`);
+    if (s?.load_error) notify.info(`${s.name} still failing`);
+    else if (s) notify.success(`${s.name} loaded`);
   } catch (err) {
-    notify.error(err, "Couldn't look again");
+    notify.error(err, "Couldn't refresh");
   }
 }
 
@@ -30,7 +30,7 @@ export function AccountTiles(props: { service: AdminService }) {
   const present = () => ACCOUNT_STATES.filter((st) => s().counts[st] > 0);
   const tiles = () => present().flatMap((st) => Array.from({ length: s().counts[st] }, () => st));
   return (
-    <Show when={total() > 0} fallback={<p class="m-0 text-ink-2">No accounts yet</p>}>
+    <Show when={total() > 0} fallback={<p class="m-0 text-ink-2">No accounts</p>}>
       <div class="account-tiles">
         <Show when={total() <= MAX_TILES}>
           <span class="tiles">
@@ -46,13 +46,7 @@ export function AccountTiles(props: { service: AdminService }) {
         <p class="m-0">
           <Show
             when={s().counts.active !== total()}
-            fallback={
-              total() === 1
-                ? "1 account, connected"
-                : total() === 2
-                  ? "Both accounts connected"
-                  : `All ${total()} accounts connected`
-            }
+            fallback={`${total()} connected`}
           >
             <For each={present()}>
               {(st, i) => (
@@ -74,15 +68,15 @@ export function AccountTiles(props: { service: AdminService }) {
 export function HookHealth(props: { service: AdminService }) {
   return (
     <p class="m-0 tnum">
-      <Show when={hookHealth(props.service)} fallback="No runs in the last 7 days">
+      <Show when={hookHealth(props.service)} fallback="No runs (7d)">
         {(h) => (
           <>
-            {h().runs} in the last 7 days
+            {h().runs} (7d)
             <span class="block text-ink-2">
               <span class={{ "font-semibold text-danger": props.service.hook_stats.errors > 0 }}>
                 {h().errors}
               </span>
-              <Show when={h().median}>, {h().median}</Show>
+              <Show when={h().median}> · {h().median}</Show>
             </span>
           </>
         )}

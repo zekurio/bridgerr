@@ -93,16 +93,16 @@ func TestUserErrorStaysOnTheCard(t *testing.T) {
 	who["groups"] = []string{}
 	ada.login(who)
 	card("suspend refuses", "error", true, words)
-	card("suspend refuses", "error", true, "Your access ended")
+	card("suspend refuses", "error", true, "Access ended")
 	mood("breaks")
 	try("sync")
-	card("suspend breaks", "error", true, "Your access ended")
+	card("suspend breaks", "error", true, "Access ended")
 	if msg := ada.service("demo")["status_message"].(string); strings.Contains(msg, words) {
 		t.Errorf("the old reason is still there: %q", msg)
 	}
 	mood("works")
 	try("sync")
-	card("suspend works", "suspended", false, "You no longer have access")
+	card("suspend works", "suspended", false, "Access removed")
 
 	mood("refuses")
 	who["groups"] = []string{"users"}
@@ -110,7 +110,7 @@ func TestUserErrorStaysOnTheCard(t *testing.T) {
 	card("resume refuses", "suspended", true, words)
 	mood("breaks")
 	try("sync")
-	card("resume breaks", "suspended", false, "Use Check now")
+	card("resume breaks", "suspended", false, "Click Check now")
 	mood("works")
 	try("sync")
 	card("resume works", "active", false, "")

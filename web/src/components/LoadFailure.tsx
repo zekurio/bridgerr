@@ -20,15 +20,15 @@ export function LoadFailure(props: {
       </div>
       <div>
         <p class="m-0">
-          Fix <Mono>{props.service.script}</Mono>, then restart bridgerr or send it SIGHUP. Until
-          then, the accounts in the app stay as they are.
+          Fix <Mono>{props.service.script}</Mono> and reload (SIGHUP or restart). Existing accounts
+          are unaffected.
         </p>
         <Button
           class="btn mt-4"
-          aria-label={`Look again whether ${props.service.name} loads`}
+          aria-label={`Recheck ${props.service.name}`}
           onClick={() => props.onCheck()}
         >
-          Look again
+          Recheck
         </Button>
       </div>
     </div>

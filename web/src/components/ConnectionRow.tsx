@@ -78,7 +78,7 @@ export function ConnectionRow(props: {
       <Show when={props.checks.notRun(c().name)}>
         {(reason) => (
           <p class="callout m-0 mt-3" data-tone="danger" role="alert">
-            The check didn't run. {reason()}
+            Check failed to run: {reason()}
           </p>
         )}
       </Show>
@@ -88,7 +88,7 @@ export function ConnectionRow(props: {
 
 function LastCheck(props: { of: ConnectionView; running: boolean }) {
   return (
-    <Switch fallback={<span class="text-ink-3">Not checked yet</span>}>
+    <Switch fallback={<span class="text-ink-3">Not checked</span>}>
       <Match when={props.of.last_check}>
         {(last) => (
           <span class="flex items-center gap-x-3 max-sm:flex-col max-sm:items-start">
@@ -96,7 +96,7 @@ function LastCheck(props: { of: ConnectionView; running: boolean }) {
               <Show when={last().ok} fallback={<StatusGlyph status="error" />}>
                 <IconCheck class="glyph fill-none" />
               </Show>
-              {!last().ok ? "Failed" : last().error ? "Reachable, but read this" : "Reachable"}
+              {!last().ok ? "Failed" : last().error ? "Warning" : "Reachable"}
             </span>
             <span class="tnum text-ink-2">
               {duration(last().latency_ms)},{" "}

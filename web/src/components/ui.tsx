@@ -13,8 +13,8 @@ import { StatusGlyph } from "./Mark";
 /** A link's state in words, with who caused it where that matters. */
 export function stateLabel(status: LinkStatus, held = false): string {
   if (!held) return STATUS_LABEL[status];
-  if (status === "unlinked") return "Blocked by an admin";
-  return status === "suspended" ? "Suspended by an admin" : STATUS_LABEL[status];
+  if (status === "unlinked") return "On hold";
+  return status === "suspended" ? "Suspended (admin)" : STATUS_LABEL[status];
 }
 
 /** A link's state: its drawing and its name. */
@@ -159,7 +159,7 @@ export function DeadEnd(props: { title: string; children: JSX.Element }) {
         <h1 class="max-w-[14ch]">{props.title}</h1>
         <p>{props.children}</p>
         <a href="/" onClick={linkClick} class="btn mt-6">
-          Go to your apps
+          Back to apps
         </a>
       </div>
     </div>
@@ -168,9 +168,8 @@ export function DeadEnd(props: { title: string; children: JSX.Element }) {
 
 export function NotAuthorised() {
   return (
-    <DeadEnd title="This page is for administrators">
-      Your groups don't include one of bridgerr's admin groups. If they should, ask whoever runs it
-      to add you.
+    <DeadEnd title="Admin access required">
+      Your account isn't in an admin group.
     </DeadEnd>
   );
 }

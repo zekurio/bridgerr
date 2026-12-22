@@ -25,7 +25,7 @@ const NARROW = window.matchMedia("(max-width: 60rem)");
 
 export function Portal(props: { me: Me }) {
   const services = createQuery(() => api.services(), { lazy: true });
-  createTitle(() => "Your apps");
+  createTitle(() => "Apps");
 
   const [narrow, setNarrow] = createSignal(NARROW.matches);
   onSettled(() => {
@@ -125,14 +125,14 @@ export function Portal(props: { me: Me }) {
       <Switch>
         <Match when={services.state().status === "loading"}>
           <div class="wide" role="status">
-            <span class="sr-only">Loading your apps</span>
+            <span class="sr-only">Loading apps</span>
             <div class="skeleton h-16 w-72" />
           </div>
         </Match>
         <Match when={(() => { const st = services.state(); return st.status === "error" ? st : null; })()}>
           {(st) => (
             <>
-              <h1>Your apps</h1>
+              <h1>Apps</h1>
               <div class="wide">
                 <ErrorState error={st().error} onRetry={() => services.reload()} />
               </div>
@@ -142,8 +142,7 @@ export function Portal(props: { me: Me }) {
         <Match when={list().length === 0}>
           <h1>No apps yet</h1>
           <p class="wide m-0 max-w-[52ch] text-ink-2">
-            Apps appear here once one of your groups in {props.me.idp_name} gets access. If you
-            expected one, ask whoever runs this server.
+            Apps appear once a {props.me.idp_name} group grants you access.
           </p>
           <div class="apps" aria-hidden="true">
             <For each={[1, 2, 3]}>{() => <span class="tile" />}</For>
@@ -231,7 +230,7 @@ function App(props: {
     if (props.work === "activate") return "Setting up";
     if (props.work === "delete") return "Deleting";
     if (props.work === "sync") return "Checking";
-    if (props.work) return "Working on it";
+    if (props.work) return "Working";
     if (s().status === "active") return s().info[0]?.value ?? STATUS_LABEL.active;
     if (s().status !== "unlinked") return STATUS_LABEL[s().status];
     if (!s().available) return "Unavailable";

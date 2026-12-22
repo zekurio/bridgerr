@@ -45,7 +45,7 @@ export function shortTime(iso: string): string {
 
 /** "12 ms", "1.8 s", "2 min" */
 export function duration(ms: number): string {
-  if (ms < 1) return "under 1 ms";
+  if (ms < 1) return "<1 ms";
   if (ms < 1000) return `${Math.round(ms)} ms`;
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
   return `${Math.round(ms / 60_000)} min`;
@@ -87,7 +87,7 @@ const dateWithYear = format({ day: "numeric", month: "long", year: "numeric" });
 export function dueTime(iso: string, now = new Date()): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  if (d <= now) return "at the next check";
+  if (d <= now) return "on next check";
   if (dayKey(iso) === dayKey(now.toISOString())) return "today";
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
   if (dayKey(iso) === dayKey(tomorrow.toISOString())) return "tomorrow";

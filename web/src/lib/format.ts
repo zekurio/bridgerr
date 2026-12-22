@@ -24,30 +24,30 @@ export function plural(n: number, one: string, many = `${one}s`): string {
 
 const EVENT_TEXT: Record<string, string> = {
   register: "Account set up",
-  update: "Account details updated",
-  suspend: "Account suspended",
-  resume: "Account resumed",
-  delete: "Account deleted",
-  adopt: "Existing account connected",
-  unlink: "Account disconnected",
-  resolve: "Marked as up to date",
-  status: "Account checked",
+  update: "Profile updated",
+  suspend: "Suspended",
+  resume: "Resumed",
+  delete: "Deleted",
+  adopt: "Connected",
+  unlink: "Disconnected",
+  resolve: "Marked up to date",
+  status: "Checked",
 };
 
 const FAILED_TEXT: Record<string, string> = {
-  register: "Couldn't set up the account",
-  update: "Couldn't update the account details",
-  suspend: "Couldn't suspend the account",
-  resume: "Couldn't resume the account",
-  delete: "Couldn't delete the account",
-  adopt: "Couldn't connect the existing account",
-  unlink: "Couldn't disconnect the account",
-  status: "Couldn't check the account",
+  register: "Setup failed",
+  update: "Update failed",
+  suspend: "Suspend failed",
+  resume: "Resume failed",
+  delete: "Delete failed",
+  adopt: "Connect failed",
+  unlink: "Disconnect failed",
+  status: "Check failed",
 };
 
 /** The same for an event that failed. */
 export const failedEventText = (event: string, actions?: ActionDef[]): string =>
-  FAILED_TEXT[event] ?? `${eventText(event, actions)} didn't work`;
+  FAILED_TEXT[event] ?? `${eventText(event, actions)} failed`;
 
 /** An audit event in plain words. Actions use their button's label when it is known. */
 export function eventText(event: string, actions: ActionDef[] = []): string {

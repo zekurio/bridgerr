@@ -62,20 +62,19 @@ function ServicePage(props: { id: string }) {
     <>
       <p class="m-0 mb-4">
         <a class="link link-alone" href="/admin/services" onClick={linkClick}>
-          All services
+          Services
         </a>
       </p>
-      <Loaded query={services} label="Loading the service" rows={5}>
+      <Loaded query={services} label="Loading service" rows={5}>
         {(data) => (
           <Show
             when={service()}
             fallback={
               <div class="page-head">
                 <div>
-                  <h1>There is no such service</h1>
+                  <h1>Service not found</h1>
                   <p>
-                    The configuration has no service with the id <Mono>{props.id}</Mono>. If you
-                    removed it, what happened there is still in the{" "}
+                    No service <Mono>{props.id}</Mono> in config. Past events remain in the{" "}
                     <a class="link" href={auditHref({ service: props.id })} onClick={linkClick}>
                       audit log
                     </a>
@@ -119,7 +118,7 @@ function Details(props: { service: Service; services: Service[]; onCheck: () => 
           <span class="plate" data-available={s().load_error ? "false" : undefined}>
             <ServiceTile icon={s().icon} name={s().name} />
           </span>
-          <h1>{s().load_error ? `${s().name} doesn't load` : s().name}</h1>
+          <h1>{s().load_error ? `${s().name} failed to load` : s().name}</h1>
           <div>
             <Show when={s().description}>
               <p>{s().description}</p>
@@ -142,7 +141,7 @@ function Details(props: { service: Service; services: Service[]; onCheck: () => 
 
       <Show when={s().load_error}>
         {(error) => (
-          <section aria-label="What is wrong with the script">
+          <section aria-label="Script error">
             <LoadFailure service={s()} error={error()} onCheck={props.onCheck} />
           </section>
         )}
@@ -150,7 +149,7 @@ function Details(props: { service: Service; services: Service[]; onCheck: () => 
 
       <Section
         id="accounts-h"
-        title={accountTotal(s()) > 0 ? plural(accountTotal(s()), "account") : "No accounts yet"}
+        title={accountTotal(s()) > 0 ? plural(accountTotal(s()), "account") : "No accounts"}
       >
         <Accounts service={s()} />
       </Section>
@@ -163,12 +162,7 @@ function Details(props: { service: Service; services: Service[]; onCheck: () => 
         <Section id="actions-h" title="Actions">
           <Show
             when={s().actions.length > 0}
-            fallback={
-              <p class="m-0 max-w-[65ch] text-ink-2">
-                None. People can set up their account and check it, but the script offers them no
-                other buttons.
-              </p>
-            }
+            fallback={<p class="m-0 max-w-[65ch] text-ink-2">No custom actions.</p>}
           >
             <ul class="rows">
               <For each={s().actions} keyed={(a) => a.id}>
@@ -188,7 +182,7 @@ function Details(props: { service: Service; services: Service[]; onCheck: () => 
         title="Recent activity"
         aside={
           <a class="link" href={auditHref({ service: s().id })} onClick={linkClick}>
-            All entries for {s().name}
+            View all
           </a>
         }
       >
@@ -219,12 +213,12 @@ function Accounts(props: { service: Service }) {
         : [];
     });
   return (
-    <Loaded query={users} label="Loading the people with an account" rows={3}>
+    <Loaded query={users} label="Loading accounts" rows={3}>
       {(data) => (
         <div class="mt-4">
           <For
             each={ORDER.filter((st) => holders(data().users, st).length > 0)}
-            fallback={<p class="m-0 text-ink-2">Nobody has access to it either.</p>}
+            fallback={<p class="m-0 text-ink-2">No eligible users.</p>}
           >
             {(status) => (
               <div class="holders" data-status={status}>
@@ -252,12 +246,11 @@ function HolderItem(props: { holder: Holder; service: Service }) {
   const notes = () => {
     const l = link();
     const out: string[] = [];
-    if (l?.held)
-      out.push(isBareHold(l) ? "blocked by an administrator" : "suspended by an administrator");
-    if (u().deleted) out.push("removed in the identity provider");
+    if (l?.held) out.push(isBareHold(l) ? "on hold" : "held by admin");
+    if (u().deleted) out.push("removed");
     else if (!u().active) out.push("deactivated");
-    else if (l && !l.has_access) out.push("no longer has access");
-    if (l?.delete_at) out.push(`will be deleted ${dueTime(l.delete_at)}`);
+    else if (l && !l.has_access) out.push("no access");
+    if (l?.delete_at) out.push(`deletes ${dueTime(l.delete_at)}`);
     return out.join(", ");
   };
   const isNamed = () => !!(link()?.info[0]?.value || link()?.external_id);
@@ -332,9 +325,7 @@ function Script(props: { service: Service }) {
     <Show
       when={!s().load_error}
       fallback={
-        <p class="m-0 max-w-[65ch] text-ink-2">
-          bridgerr can't tell which hooks and actions it has until it loads.
-        </p>
+        <p class="m-0 max-w-[65ch] text-ink-2">Hooks unavailable until script loads.</p>
       }
     >
       <div class="halves">
@@ -343,16 +334,16 @@ function Script(props: { service: Service }) {
           <HookHealth service={s()} />
           <Show
             when={missing().length > 0}
-            fallback={<p class="m-0">It has every hook bridgerr knows.</p>}
+            fallback={<p class="m-0">All hooks implemented.</p>}
           >
             <div>
-              <h3>What it leaves to you</h3>
+              <h3>Missing hooks</h3>
               <ul class="m-0 mt-2 grid list-none gap-3 p-0">
                 <For each={missing()}>
                   {(h) => (
                     <li>
                       <strong>
-                        No <Mono>{h.id}</Mono> hook:
+                        <Mono>{h.id}</Mono>:
                       </strong>{" "}
                       {h.without}
                     </li>
@@ -363,7 +354,7 @@ function Script(props: { service: Service }) {
           </Show>
         </div>
         <div>
-          <h3>What it does</h3>
+          <h3>Hooks</h3>
           <dl class="kv mt-2">
             <For each={present()}>
               {(h) => (
@@ -387,30 +378,30 @@ function Script(props: { service: Service }) {
 const INPUT_TYPE: Record<InputField["type"], string> = {
   text: "text",
   password: "password",
-  email: "email address",
+  email: "email",
   number: "number",
-  textarea: "longer text",
-  select: "choice",
+  textarea: "multiline",
+  select: "select",
   checkbox: "checkbox",
 };
 
-/** "password, optional, at least 10 characters" */
+/** "password, optional, min 10 chars" */
 function inputRules(i: InputField): string {
   const out = [INPUT_TYPE[i.type]];
   if (i.type !== "checkbox") out.push(i.required ? "required" : "optional");
   if (i.options) out.push(i.options.map((o) => o.label).join(" / "));
   if (i.min_length !== null && i.max_length !== null)
-    out.push(`${i.min_length} to ${i.max_length} characters`);
-  else if (i.min_length !== null) out.push(`at least ${i.min_length} characters`);
-  else if (i.max_length !== null) out.push(`at most ${i.max_length} characters`);
+    out.push(`${i.min_length} to ${i.max_length} chars`);
+  else if (i.min_length !== null) out.push(`min ${i.min_length} chars`);
+  else if (i.max_length !== null) out.push(`max ${i.max_length} chars`);
   if (i.min !== null && i.max !== null) out.push(`${i.min} to ${i.max}`);
-  else if (i.min !== null) out.push(`at least ${i.min}`);
-  else if (i.max !== null) out.push(`at most ${i.max}`);
-  if (i.pattern !== null) out.push(`must match ${i.pattern}`);
-  if (i.type === "checkbox") out.push(i.default === true ? "on by default" : "off by default");
+  else if (i.min !== null) out.push(`min ${i.min}`);
+  else if (i.max !== null) out.push(`max ${i.max}`);
+  if (i.pattern !== null) out.push(`pattern ${i.pattern}`);
+  if (i.type === "checkbox") out.push(i.default === true ? "default on" : "default off");
   else if (i.default !== null && i.default !== "") {
     const label = i.options?.find((o) => o.value === i.default)?.label ?? String(i.default);
-    out.push(`starts as ${label}`);
+    out.push(`default ${label}`);
   }
   return out.join(", ");
 }
@@ -425,22 +416,22 @@ function Action(props: { action: ActionDef; serviceId: string }) {
           <p class="m-0 mt-0.5 text-ink-2">{a().description}</p>
         </Show>
         <Show when={a().dangerous}>
-          <p class="m-0 mt-0.5 text-danger">Marked as dangerous.</p>
+          <p class="m-0 mt-0.5 text-danger">Dangerous</p>
         </Show>
         <Show when={a().confirm}>
-          <p class="m-0 mt-0.5">Asks first: "{a().confirm}"</p>
+          <p class="m-0 mt-0.5">Confirms: "{a().confirm}"</p>
         </Show>
         <a
           class="link link-alone mt-1 inline-block"
           href={auditHref({ service: props.serviceId, event: `action:${a().id}` })}
           onClick={linkClick}
         >
-          Past uses<span class="sr-only"> of {a().label}</span>
+          Audit log<span class="sr-only"> for {a().label}</span>
         </a>
       </div>
       <Show
         when={a().inputs.length > 0}
-        fallback={<p class="m-0 text-ink-2">Runs without asking for input.</p>}
+        fallback={<p class="m-0 text-ink-2">No inputs.</p>}
       >
         <dl class="kv">
           <For each={a().inputs} keyed={(i) => i.name}>
@@ -469,15 +460,13 @@ function Connections(props: { service: Service }) {
       {() => (
         <Show
           when={bound().length > 0}
-          fallback={
-            <p class="m-0 text-ink-2">None. The script can't reach a database or an API.</p>
-          }
+          fallback={<p class="m-0 text-ink-2">No connections.</p>}
         >
           <ul class="rows">
             <For each={bound()} keyed={(c) => c.name}>
               {(c) => (
                 <ConnectionRow connection={c()} checks={checks}>
-                  In the script:{" "}
+                  Alias:{" "}
                   <For each={aliasesOf(props.service, c().name)}>
                     {(alias, i) => (
                       <>
@@ -503,7 +492,7 @@ function Recent(props: { service: Service; services: Service[] }) {
       {(data) => (
         <Show
           when={data().entries.length > 0}
-          fallback={<p class="m-0 text-ink-2">Nothing has happened here yet.</p>}
+          fallback={<p class="m-0 text-ink-2">No activity yet.</p>}
         >
           <ol class="log">
             <For each={data().entries} keyed={(e) => e.id}>

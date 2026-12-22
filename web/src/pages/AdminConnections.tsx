@@ -29,8 +29,8 @@ export function AdminConnections() {
   const ordered = () => [...list()].sort((a, b) => order().indexOf(a.name) - order().indexOf(b.name));
   const title = () => {
     const failed = list().filter((c) => c.last_check?.ok === false);
-    if (failed.length > 1) return `${failed.length} connections failed their check`;
-    return failed[0] ? `${failed[0].name} failed its check` : "Connections";
+    if (failed.length > 1) return `${failed.length} connections failing`;
+    return failed[0] ? `${failed[0].name} failing` : "Connections";
   };
 
   const checkAll = async () => {
@@ -39,8 +39,8 @@ export function AdminConnections() {
     const good = results.filter((r) => r?.ok).length;
     setSaid(
       good === results.length
-        ? "All connections are reachable."
-        : `${good} of ${plural(results.length, "connection")} are reachable.`,
+        ? "All connections reachable."
+        : `${good} of ${plural(results.length, "connection")} reachable.`,
     );
   };
 
@@ -67,9 +67,7 @@ export function AdminConnections() {
             </Button>
           </Show>
         }
-      >
-        The databases and APIs your scripts use. A check connects once and changes nothing.
-      </PageHeader>
+      />
       <p class="sr-only" role="status">
         {said()}
       </p>
@@ -79,8 +77,7 @@ export function AdminConnections() {
             when={data().connections.length > 0}
             fallback={
               <Empty title="No connections yet">
-                Scripts reach databases and APIs only through <code>connections</code> in the
-                configuration.
+                Define connections under <code>connections</code> in config.
               </Empty>
             }
           >
@@ -104,7 +101,7 @@ export function AdminConnections() {
 function UsedBy(props: { connection: ConnectionView; services: AdminService[] }) {
   const service = (id: string) => props.services.find((s) => s.id === id);
   return (
-    <Show when={props.connection.services.length > 0} fallback="No service uses it">
+    <Show when={props.connection.services.length > 0} fallback="Unused">
       Used by{" "}
       <For each={props.connection.services}>
         {(id, i) => (

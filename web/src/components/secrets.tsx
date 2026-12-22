@@ -80,7 +80,7 @@ async function copyText(text: string, host: HTMLElement): Promise<void> {
     ta.value = "";
     ta.remove();
   }
-  if (!ok) throw new Error("The browser doesn't let bridgerr copy. Select the value and copy it.");
+  if (!ok) throw new Error("Clipboard blocked. Copy manually.");
 }
 
 function SecretRow(props: { secret: Secret; onCopied: (label: string) => void }) {
@@ -223,12 +223,9 @@ export function SecretsHost(): JSX.Element {
     >
       <DialogBackdrop class="dialog-backdrop" />
       <DialogContent class="dialog" initialFocus="content">
-        <DialogTitle class="dialog-title">
-          {only() ? "Save this before you close it" : "Save these before you close them"}
-        </DialogTitle>
+        <DialogTitle class="dialog-title">Save before closing</DialogTitle>
         <DialogDescription class="dialog-desc">
-          bridgerr forgets {only() ? "it" : "them"} once you close this. A password manager is a
-          good place.
+          Shown once. Save {only() ? "this" : "these"} now.
         </DialogDescription>
 
         <For each={groups()}>

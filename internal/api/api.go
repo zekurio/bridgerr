@@ -330,11 +330,11 @@ func statusMessage(svc *engine.Service, link *store.Link, hasAccess bool) string
 	if link.Held {
 		// Also when suspending it again failed: that is for the admin to see.
 		if link.Linked() {
-			return "Suspended by an administrator."
+			return "Suspended by an admin."
 		}
-		return "An administrator put this on hold. Ask them to lift the hold before you set up an account."
+		return "On hold by an admin."
 	}
-	const accessEnded = "Your access ended, but the account could not be closed yet."
+	const accessEnded = "Access ended, but closing the account failed."
 	if link.UserError != "" {
 		if link.ErrorKind == engine.ErrKindRevoke || link.ErrorKind == engine.ErrKindDelete {
 			return accessEnded + " " + link.UserError // the script does not say why it ran
@@ -343,41 +343,41 @@ func statusMessage(svc *engine.Service, link *store.Link, hasAccess bool) string
 	}
 
 	var what string
-	next := "Try again, and ask an administrator if it keeps failing."
+	next := "Try again, or contact an admin."
 	switch link.Status {
 	case store.StatusError:
 		switch link.ErrorKind {
 		case engine.ErrKindRegister:
-			what = "Creating your account did not work."
+			what = "Account setup failed."
 		case engine.ErrKindUnfinished:
-			what = "Creating your account did not finish, so the app may already have one."
+			what = "Setup didn't finish; an account may already exist."
 		case engine.ErrKindRevoke, engine.ErrKindDelete:
 			what = accessEnded
 		case engine.ErrKindMissing:
-			what = "The account could not be found in the app any more."
+			what = "Account no longer exists in the app."
 		default:
-			what = "The app did not accept your current profile."
+			what = "Profile update rejected by the app."
 		}
 	case store.StatusOutOfSync:
-		return "Your profile changed, but this app cannot be updated automatically. An administrator needs to apply the change."
+		return "Profile changed, but this app requires manual updates. Contact an admin."
 	case store.StatusSuspended:
 		switch {
 		case !hasAccess && svc.Cfg.OnRevoke == config.OnRevokeDelete:
 			// It is deleted later, see ServiceView.DeleteAt.
-			return "You no longer have access, so this account is suspended."
+			return "Access removed. Account suspended."
 		case !hasAccess:
-			return "You no longer have access, so this account is suspended. Nothing in it was deleted."
+			return "Access removed. Account suspended; data is kept."
 		case link.ErrorKind == engine.ErrKindResume:
-			what = "Your access is back, but turning the account on again did not work."
-			next = "Use Check now, and ask an administrator if it keeps failing."
+			what = "Access restored, but resuming failed."
+			next = "Click Check now, or contact an admin."
 		default:
-			what, next = "Suspended.", "Use Check now to turn the account on again."
+			what, next = "Suspended.", "Click Check now to resume."
 		}
 	default:
 		return ""
 	}
 	if needsAdmin(svc, link, hasAccess) {
-		next = "An administrator needs to look at this."
+		next = "Contact an admin."
 	}
 	return what + " " + next
 }

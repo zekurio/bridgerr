@@ -32,20 +32,20 @@ func TestStatusMessage(t *testing.T) {
 	}{
 		"nothing":     {nil, config.OnRevokeSuspend, true, false, ""},
 		"active":      {&store.Link{Status: store.StatusActive}, config.OnRevokeSuspend, true, false, ""},
-		"missing":     {&missing, config.OnRevokeSuspend, true, true, "could not be found"},
-		"not closed":  {&revoke, config.OnRevokeSuspend, false, true, "Your access ended"},
-		"unfinished":  {&unfinished, config.OnRevokeSuspend, true, true, "may already have one. An administrator needs to look at this."},
+		"missing":     {&missing, config.OnRevokeSuspend, true, true, "no longer exists"},
+		"not closed":  {&revoke, config.OnRevokeSuspend, false, true, "Access ended"},
+		"unfinished":  {&unfinished, config.OnRevokeSuspend, true, true, "may already exist. Contact an admin."},
 		"refused":     {&refused, config.OnRevokeSuspend, true, true, refused.UserError},
-		"out of sync": {&outOfSync, config.OnRevokeSuspend, true, true, "An administrator needs to apply the change."},
-		"only a hold": {&hold, config.OnRevokeSuspend, true, true, "put this on hold"},
+		"out of sync": {&outOfSync, config.OnRevokeSuspend, true, true, "requires manual updates. Contact an admin."},
+		"only a hold": {&hold, config.OnRevokeSuspend, true, true, "On hold by an admin."},
 		// Without access nothing would run.
-		"kept without access": {&failed, config.OnRevokeIgnore, false, true, "did not accept your current profile. An administrator"},
-		"error":               {&failed, config.OnRevokeSuspend, true, false, "The app did not accept your current profile. Try again"},
-		"held":                {&held, config.OnRevokeSuspend, false, true, "Suspended by an administrator."},
-		"resumable":           {&suspended, config.OnRevokeSuspend, true, false, "Use Check now to turn the account on again."},
-		"resume failed":       {&resume, config.OnRevokeSuspend, true, false, "turning the account on again did not work"},
-		"no access":           {&suspended, config.OnRevokeSuspend, false, false, "Nothing in it was deleted."},
-		"about to be erased":  {&suspended, config.OnRevokeDelete, false, false, "so this account is suspended."},
+		"kept without access": {&failed, config.OnRevokeIgnore, false, true, "Profile update rejected by the app. Contact an admin."},
+		"error":               {&failed, config.OnRevokeSuspend, true, false, "Profile update rejected by the app. Try again"},
+		"held":                {&held, config.OnRevokeSuspend, false, true, "Suspended by an admin."},
+		"resumable":           {&suspended, config.OnRevokeSuspend, true, false, "Click Check now to resume."},
+		"resume failed":       {&resume, config.OnRevokeSuspend, true, false, "resuming failed"},
+		"no access":           {&suspended, config.OnRevokeSuspend, false, false, "data is kept."},
+		"about to be erased":  {&suspended, config.OnRevokeDelete, false, false, "Account suspended."},
 	} {
 		svc := &engine.Service{Cfg: &config.Service{OnRevoke: c.onRevoke}, Adapter: &sandbox.Adapter{Hooks: []string{sandbox.HookResume}}}
 		got := statusMessage(svc, c.link, c.access)
@@ -56,7 +56,7 @@ func TestStatusMessage(t *testing.T) {
 		for _, a := range []*sandbox.Adapter{svc.Adapter, {}, nil} {
 			s := &engine.Service{Cfg: svc.Cfg, Adapter: a}
 			msg := strings.ToLower(statusMessage(s, c.link, c.access))
-			if button := strings.Contains(msg, "try again") || strings.Contains(msg, "use check now"); button && (a == nil || needsAdmin(s, c.link, c.access)) {
+			if button := strings.Contains(msg, "try again") || strings.Contains(msg, "check now"); button && (a == nil || needsAdmin(s, c.link, c.access)) {
 				t.Errorf("%s: %q sends the person to a button that does not help", name, msg)
 			}
 		}

@@ -49,32 +49,28 @@ function initialDraft(fields: InputField[]): Draft {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function validate(f: InputField, raw: string | boolean | null): string | null {
-  const label = f.label;
   if (f.type === "checkbox") {
-    if (f.required && raw !== true) return `${label} must be checked.`;
+    if (f.required && raw !== true) return "Required.";
     return null;
   }
   if (f.type === "select") {
-    if (f.required && (raw === null || raw === "")) return `Choose a value for ${label}.`;
-    if (raw && f.options && !f.options.some((o) => o.value === raw))
-      return `${label} has an unknown value.`;
+    if (f.required && (raw === null || raw === "")) return "Choose an option.";
+    if (raw && f.options && !f.options.some((o) => o.value === raw)) return "Invalid option.";
     return null;
   }
   const s = typeof raw === "string" ? raw : "";
-  if (s === "") return f.required ? `${label} is required.` : null;
+  if (s === "") return f.required ? "Required." : null;
   if (f.type === "number") {
     const n = Number(s);
-    if (!Number.isFinite(n)) return `${label} must be a number.`;
-    if (f.min !== null && n < f.min) return `${label} must be at least ${f.min}.`;
-    if (f.max !== null && n > f.max) return `${label} must be at most ${f.max}.`;
+    if (!Number.isFinite(n)) return "Must be a number.";
+    if (f.min !== null && n < f.min) return `At least ${f.min}.`;
+    if (f.max !== null && n > f.max) return `At most ${f.max}.`;
     return null;
   }
   const len = [...s].length;
-  if (f.min_length !== null && len < f.min_length)
-    return `${label} must be at least ${f.min_length} characters.`;
-  if (f.max_length !== null && len > f.max_length)
-    return `${label} must be at most ${f.max_length} characters.`;
-  if (f.type === "email" && !EMAIL_RE.test(s)) return `${label} must be an email address.`;
+  if (f.min_length !== null && len < f.min_length) return `At least ${f.min_length} characters.`;
+  if (f.max_length !== null && len > f.max_length) return `At most ${f.max_length} characters.`;
+  if (f.type === "email" && !EMAIL_RE.test(s)) return "Invalid email address.";
   if (f.pattern) {
     let re: RegExp | null = null;
     try {
@@ -83,8 +79,7 @@ function validate(f: InputField, raw: string | boolean | null): string | null {
       re = null; // an invalid pattern is the server's problem; it validates again
     }
     const shape = f.description ?? f.placeholder;
-    if (re && !re.test(s))
-      return shape ? `${label} doesn't have the right form: ${shape}` : `${label} doesn't have the right form.`;
+    if (re && !re.test(s)) return shape ? `Invalid format: ${shape}` : "Invalid format.";
   }
   return null;
 }
@@ -240,7 +235,7 @@ export function ActionForm(props: ActionFormProps) {
       <DialogContent class="dialog">
         <DialogTitle class="dialog-title">{props.action.label}</DialogTitle>
         <DialogDescription class="dialog-desc">
-          {props.action.description ?? `Runs on your ${props.serviceName} account.`}
+          {props.action.description ?? props.serviceName}
         </DialogDescription>
         <form class="mt-4 grid gap-4" novalidate aria-busy={submitting() ? "true" : undefined} onSubmit={submit}>
           <Show when={formError()}>
@@ -365,7 +360,7 @@ function FormField(props: {
           >
             <SelectTrigger class="field-input flex items-center justify-between gap-2 text-start">
               <SelectValue
-                placeholder={props.field.placeholder ?? "Choose…"}
+                placeholder={props.field.placeholder ?? "Select…"}
                 class="truncate data-placeholder:text-ink-3"
               />
               <IconChevronDown class="size-4 flex-none text-ink-3" />

@@ -35,8 +35,8 @@
 </style>
 </head>
 <body>
-<h1>Who are you today?</h1>
-<p>This page of <code>bridgerr dev</code> stands in for your identity provider. It asks for no password.</p>
+<h1>Dev sign-in</h1>
+<p>Mock identity provider for <code>bridgerr dev</code>.</p>
 <ul>
 {{- range .Cards}}
   <li><a href="{{.Href}}" data-persona="{{.Username}}"><b>{{.Name}}</b> ({{.Username}})
@@ -45,18 +45,18 @@
 {{- end}}
 </ul>
 <details>
-  <summary>Somebody else</summary>
+  <summary>Custom user</summary>
   <form method="get" action="/dev/idp/authorize">
     {{range $k, $v := .Hidden}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
     <label>Username <input name="custom_username" value="sam" required></label>
     <label>Name <input name="custom_name" value="Sam Example"></label>
     <label>Email <input name="custom_email" value="sam@bridgerr.example"></label>
-    <label>Subject. Keep it and change the rest to try a rename. <input name="custom_sub" value="dev-custom"></label>
+    <label>Subject (keep constant to test renames) <input name="custom_sub" value="dev-custom"></label>
     {{range .Groups}}<label class="check"><input type="checkbox" name="custom_group" value="{{.}}"> {{.}}</label>{{end}}
-    <label>More groups, separated by commas <input name="custom_groups"></label>
+    <label>Extra groups (comma-separated) <input name="custom_groups"></label>
     <button>Sign in</button>
   </form>
 </details>
-<p><a href="{{.Cancel}}">Cancel the sign-in</a></p>
+<p><a href="{{.Cancel}}">Cancel</a></p>
 </body>
 </html>

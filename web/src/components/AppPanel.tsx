@@ -58,18 +58,16 @@ export function AppPanel(props: AppPanelProps) {
   const note = () => {
     const due = s().delete_at;
     if (due) {
-      const goes = `The account and what is in it will be deleted ${dueTime(due)}, unless you get access again.`;
+      const goes = `Deletes ${dueTime(due)} unless access is restored.`;
       return [s().status_message, goes].filter(Boolean).join(" ");
     }
     if (s().status_message) return s().status_message;
     if (!s().available)
       return linked()
-        ? "An administrator needs to fix this app's setup. Until then nothing about your account changes."
-        : "An administrator needs to fix this app's setup before you can use it.";
+        ? "Adapter error. Your account is unchanged until an admin fixes it."
+        : "Unavailable until an admin fixes the adapter.";
     if (!s().has_access)
-      return linked()
-        ? `You no longer have access to ${s().name}. Your account there is kept for now.`
-        : `You no longer have access to ${s().name}.`;
+      return linked() ? "Access removed. Account kept for now." : "Access removed.";
     return null;
   };
 
@@ -128,8 +126,8 @@ export function AppPanel(props: AppPanelProps) {
     return perform(
       "activate",
       () => api.activate(id),
-      `Your ${name} account is ready`,
-      `Couldn't set up your ${name} account`,
+      `${name} account ready`,
+      `Couldn't set up ${name}`,
     );
   };
 
@@ -138,7 +136,7 @@ export function AppPanel(props: AppPanelProps) {
     return perform(
       "sync",
       () => api.sync(id),
-      `Your ${name} account is up to date`,
+      `${name} up to date`,
       `Couldn't check ${name}`,
     );
   };
@@ -146,8 +144,8 @@ export function AppPanel(props: AppPanelProps) {
   const del = async () => {
     const { id, name } = s();
     const ok = await ask({
-      title: `Delete your ${name} account?`,
-      description: `This deletes the account in ${name} and what you keep there. You can set up a new, empty account later.`,
+      title: `Delete ${name} account?`,
+      description: `Permanently deletes your ${name} account and its data.`,
       confirmLabel: "Delete account",
       danger: true,
     });
@@ -155,8 +153,8 @@ export function AppPanel(props: AppPanelProps) {
     await perform(
       "delete",
       () => api.deleteAccount(id),
-      `Your ${name} account was deleted`,
-      `Couldn't delete your ${name} account`,
+      `${name} account deleted`,
+      `Couldn't delete ${name}`,
     );
   };
 
@@ -166,7 +164,7 @@ export function AppPanel(props: AppPanelProps) {
       `action:${a.id}`,
       () => api.runAction(id, a.id, input),
       `${a.label}: done`,
-      `${a.label} didn't work`,
+      `${a.label} failed`,
       inForm,
     );
   };
@@ -203,7 +201,7 @@ export function AppPanel(props: AppPanelProps) {
           {(name) => (
             <>
               {s().description ? sentenceEnd(s().description ?? "") : ""}
-              You are <strong class="text-ink wrap-anywhere">{name()}</strong> there.
+              Signed in as <strong class="text-ink wrap-anywhere">{name()}</strong>.
             </>
           )}
         </Show>
@@ -258,8 +256,8 @@ export function AppPanel(props: AppPanelProps) {
             focusableWhenDisabled
             onClick={activate}
           >
-            <Working when={props.work === "activate"} label="Setting up your account">
-              {failed() ? "Try again" : "Set up account"}
+            <Working when={props.work === "activate"} label="Setting up">
+              {failed() ? "Try again" : "Set up"}
             </Working>
           </Button>
         </Show>
@@ -328,7 +326,7 @@ export function AppPanel(props: AppPanelProps) {
       </Show>
       <Show when={s().external_id !== null}>
         <section class="detail-part">
-          <h3>Your account</h3>
+          <h3>Account</h3>
           <dl class="kv">
             <For each={s().info} keyed={(item) => item.label}>
               {(item) => (
@@ -416,36 +414,33 @@ function History(props: { service: ServiceView; idpName: string }) {
     () => props.service,
     () => void history.reload(),
   );
-  const text = (event: string) => {
-    const what = eventText(event, props.service.actions);
-    return event.startsWith("action:") ? `"${what}" used` : what;
-  };
-  const times = (n: number) => (n > 1 ? `, ${n} times` : "");
+  const text = (event: string) => eventText(event, props.service.actions);
+  const times = (n: number) => (n > 1 ? ` (${n}x)` : "");
   const failure = () => {
     const st = history.state();
     return st.status === "error" ? st.error : null;
   };
   const by = (who: HistoryBy) => {
-    if (who === "identity") return `after a change in ${props.idpName}`;
+    if (who === "identity") return `via ${props.idpName}`;
     return {
       you: "by you",
-      admin: "by an administrator",
-      sign_in: "when you signed in",
-      system: "automatically",
+      admin: "by admin",
+      sign_in: "on sign-in",
+      system: "auto",
     }[who];
   };
   return (
     <section class="detail-part">
-      <h3>Lately</h3>
+      <h3>Activity</h3>
       <Switch>
         <Match when={history.state().status === "loading"}>
           <div class="skeleton h-16" />
         </Match>
         <Match when={history.state().status === "error"}>
-          <ErrorState error={failure()} title="Couldn't load the history" onRetry={history.reload} />
+          <ErrorState error={failure()} title="Couldn't load activity" onRetry={history.reload} />
         </Match>
         <Match when={history.data()?.entries.length === 0}>
-          <p class="m-0 text-ink-2">Nothing recorded yet.</p>
+          <p class="m-0 text-ink-2">No activity yet.</p>
         </Match>
         <Match when={history.data()}>
           {(h) => (

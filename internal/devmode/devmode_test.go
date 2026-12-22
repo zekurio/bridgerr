@@ -218,12 +218,12 @@ func TestDemo(t *testing.T) {
 		}{
 			"the app is down":          {m["gullwire"], false, "Try again"},
 			"the script's own words":   {m["kettlewick"], true, `There is already a cook called "milo"`},
-			"the account is gone":      {s["kettlewick"], true, "could not be found"},
-			"changed by hand only":     {m["thistlenote"], true, "An administrator needs to apply the change"},
-			"held":                     {s["lanternbox"], true, "Suspended by an administrator"},
-			"an unfinished setup":      {s["pagemoth"], true, "may already have one"},
-			"only a hold":              {s["burrowfile"], true, "put this on hold"},
-			"suspended without access": {m["oxbow"], false, "You no longer have access"},
+			"the account is gone":      {s["kettlewick"], true, "no longer exists"},
+			"changed by hand only":     {m["thistlenote"], true, "requires manual updates"},
+			"held":                     {s["lanternbox"], true, "Suspended by an admin"},
+			"an unfinished setup":      {s["pagemoth"], true, "may already exist"},
+			"only a hold":              {s["burrowfile"], true, "On hold by an admin"},
+			"suspended without access": {m["oxbow"], false, "Access removed"},
 		} {
 			if msg := c.got.Message; c.got.NeedsAdmin != c.needsAdmin || msg == nil || !strings.Contains(*msg, c.says) {
 				t.Errorf("%s: %+v", name, c.got)
@@ -404,7 +404,7 @@ func TestDemo(t *testing.T) {
 		page, _ := io.ReadAll(res.Body)
 		res.Body.Close()
 		q := res.Request.URL.Query()
-		if !strings.HasPrefix(res.Request.URL.Path, idpPath) || !strings.Contains(string(page), "Somebody else") {
+		if !strings.HasPrefix(res.Request.URL.Path, idpPath) || !strings.Contains(string(page), "Custom user") {
 			t.Fatalf("sign-in page: %s\n%s", res.Request.URL, page)
 		}
 		q.Set("custom_username", "sam")

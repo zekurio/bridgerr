@@ -142,24 +142,24 @@ export function whatHappened(a: Account): { possessive: boolean; text: string } 
   const said = (text: string, possessive = true) => ({ possessive, text });
   switch (problemKind(a)) {
     case "access":
-      if (a.link.error_kind === "delete") return said("lost access, but the account couldn't be deleted", false);
-      return said(`${a.link.held ? "is suspended" : "lost access"}, but can still use ${appName(a)}`, false);
+      if (a.link.error_kind === "delete") return said("lost access, delete failed", false);
+      return said(`${a.link.held ? "should be suspended" : "lost access"}, still active in ${appName(a)}`, false);
     case "unfinished":
-      return said("account may be only half set up");
+      return said("setup didn't finish");
     case "setup":
-      return said("account couldn't be set up");
+      return said("setup failed");
     case "change":
-      return said(`new ${changed(a)} didn't get through`);
+      return said(`${changed(a)} update failed`);
     case "missing":
-      return said("account is gone");
+      return said("account is missing");
     case "mapping":
-      return said("account details couldn't be worked out");
+      return said("profile mapping failed");
     case "unconfigured":
-      return said("account is not looked after any more");
+      return said("account is unmanaged");
     case "manual":
-      return said(`new ${changed(a)} ${a.link.options_diff.length === 1 ? "has" : "have"} to be entered by hand`);
+      return said(`${changed(a)} ${a.link.options_diff.length === 1 ? "needs" : "need"} manual update`);
     case "other":
-      return said("account couldn't be checked");
+      return said("account check failed");
   }
 }
 
@@ -181,11 +181,11 @@ export function cause(a: Account): string {
   const app = appName(a);
   switch (problemKind(a)) {
     case "missing":
-      return `${app} no longer has the account ${accountName(a.link)}.`;
+      return `Account ${accountName(a.link)} not found in ${app}.`;
     case "unfinished":
-      return `The setup didn't finish properly, so ${app} may have an account that bridgerr doesn't know.`;
+      return `Setup interrupted. An account may already exist in ${app}.`;
     case "unconfigured":
-      return `${app} is no longer in the configuration.`;
+      return "Service removed from config.";
     case "manual":
       return "";
     default:
@@ -197,24 +197,24 @@ export function cause(a: Account): string {
 /** What to do, where the buttons alone don't say it. The same for everybody in the same trouble. */
 export function whatToDo(a: Account): string {
   const app = appName(a);
-  if (a.service?.load_error) return `The adapter doesn't load, so bridgerr can't do anything in ${app} until that is fixed.`;
+  if (a.service?.load_error) return `Fix the adapter to manage ${app}.`;
   switch (problemKind(a)) {
     case "access":
       return a.link.error_kind === "delete"
-        ? `If trying again keeps failing, delete the account in ${app} by hand and mark it as up to date.`
-        : `If trying again keeps failing, lock them out in ${app} by hand.`;
+        ? `Delete manually in ${app}, then mark up to date.`
+        : `Suspend manually in ${app} if retry keeps failing.`;
     case "unfinished":
-      return "Connect the account if there is one. If there is none, try again.";
+      return "Connect if it exists, or retry.";
     case "missing":
       return a.service?.provision === "auto"
-        ? "Disconnect it, and bridgerr sets up a new one at the next check."
-        : "Disconnect it, and they can set up a new one.";
+        ? "Disconnect to recreate on next check."
+        : "Disconnect so they can set up a new one.";
     case "mapping":
-      return "Fix options(user) in the adapter, then try again.";
+      return "Fix options(user) in the adapter, then retry.";
     case "unconfigured":
-      return "Put the service back, or disconnect the account. It stays in the app either way.";
+      return "Restore the service or disconnect.";
     case "manual":
-      return `bridgerr can't change accounts in ${app}. Make the change there first, then mark the account as up to date.`;
+      return `Update in ${app}, then mark up to date.`;
     default:
       return "";
   }
@@ -276,8 +276,8 @@ export function FixButton(props: {
           href={`/admin/services/${encodeURIComponent(props.account.link.service_id)}`}
           onClick={linkClick}
         >
-          See what's wrong
-          <span class="sr-only"> with {appName(props.account)}</span>
+          View error
+          <span class="sr-only"> for {appName(props.account)}</span>
         </a>
       </Match>
       <Match when={props.fix === "connect" && props.connect}>
@@ -290,7 +290,7 @@ export function FixButton(props: {
             aria-expanded={form().open ? "true" : "false"}
             onClick={() => form().toggle()}
           >
-            {form().open ? "Cancel" : "Connect existing account"}
+            {form().open ? "Cancel" : "Connect existing"}
             {whose()}
           </button>
         )}
@@ -303,7 +303,7 @@ export function FixButton(props: {
           href={personHref(props.account.link.user_sub, props.account.link.service_id, true)}
           onClick={linkClick}
         >
-          Connect existing account
+          Connect existing
           {whose()}
         </a>
       </Match>
@@ -356,18 +356,18 @@ export interface OpInfo {
 
 /** Everything an administrator can do with an account now, in the order it is likely to help. */
 export function operations(a: Account): OpInfo[] {
-  const { link: l, service: s, who } = a;
+  const { link: l, service: s } = a;
   const app = appName(a);
   const out: OpInfo[] = [];
   const add = (op: AdminLinkOp, label: string, effect: string, needs?: "suspend" | "resume" | "delete") => {
     let blockedBy = "";
     if (op !== "resolve" && op !== "unlink" && s?.load_error)
-      blockedBy = `Not possible while ${app}'s adapter doesn't load.`;
+      blockedBy = "Adapter failed to load.";
     else if (needs && !s?.hooks.includes(needs))
       blockedBy =
         needs === "delete"
-          ? `${app}'s adapter can't delete accounts. Delete it in ${app}, then disconnect it here.`
-          : `${app}'s adapter can't ${needs} accounts. Do it in ${app} by hand.`;
+          ? `No delete hook. Delete in ${app}, then disconnect.`
+          : `No ${needs} hook. Do it in ${app}.`;
     out.push({ op, label, effect: blockedBy || effect, blocked: !!blockedBy, danger: op === "delete" });
   };
 
@@ -376,8 +376,8 @@ export function operations(a: Account): OpInfo[] {
       "unlink",
       "Disconnect",
       l.delete_at
-        ? `Saves the account from being deleted. bridgerr forgets it, and it stays in ${app} as it is.`
-        : `bridgerr forgets the account and stops managing it. It stays in ${app} as it is.`,
+        ? `Cancels deletion. Keeps account in ${app} unmanaged.`
+        : `Stops managing. Keeps account in ${app}.`,
     );
   if (!s) {
     forget();
@@ -386,76 +386,74 @@ export function operations(a: Account): OpInfo[] {
   if (isBareHold(l)) {
     add(
       "resume",
-      "Lift the hold",
+      "Lift hold",
       !l.has_access
-        ? `Nothing changes for now, because ${who} has no access.`
+        ? "No effect until access returns."
         : s.provision === "auto"
-          ? "bridgerr sets up a new account at the next check."
-          : `${who} can set up a new account.`,
+          ? "Auto-provisions on next check."
+          : "Allows user to set up.",
     );
     return out;
   }
   if (!l.external_id) {
     add(
       "retry",
-      "Try again",
+      "Retry",
       l.error_kind === "unfinished"
-        ? `Runs the setup from the start. If ${app} has an account already, this may create a second one.`
-        : `Asks ${app} to create the account again.`,
+        ? "Restarts setup. May duplicate an existing account."
+        : "Retries account creation.",
     );
     add(
       "unlink",
-      "Clear failed attempt",
+      "Clear attempt",
       s.provision === "auto" && l.has_access
-        ? "Removes this entry from bridgerr, which then sets the account up again at the next check."
-        : `Removes this entry from bridgerr. Nothing changes in ${app}.`,
+        ? "Clears record. Retries on next check."
+        : "Clears record in bridgerr.",
     );
     return out;
   }
 
   const kind = needsAttention(l) ? problemKind(a) : null;
   if (l.status === "suspended") {
-    if (l.has_access)
-      add("resume", "Resume", `Lets ${who} into ${app} again.`, "resume");
+    if (l.has_access) add("resume", "Resume", `Restores access in ${app}.`, "resume");
     else if (l.held)
       add(
         "resume",
-        "Lift the hold",
+        "Lift hold",
         l.delete_at
-          ? `The account stays suspended, because ${who} has no access, and is deleted ${dueTime(l.delete_at)}.`
-          : `The account stays suspended for now, because ${who} has no access. It comes back when they regain it.`,
+          ? `Stays suspended (no access). Deletes ${dueTime(l.delete_at)}.`
+          : "Stays suspended until access returns.",
       );
     if (!l.held)
       add(
         "suspend",
         "Keep suspended",
         l.delete_at
-          ? `Keeps ${who} locked out even if they regain access. The account is still deleted ${dueTime(l.delete_at)}.`
-          : `Holds the account suspended until an administrator resumes it, even if ${who} regains access.`,
+          ? `Blocks auto-resume. Still deletes ${dueTime(l.delete_at)}.`
+          : "Blocks auto-resume until an admin lifts it.",
       );
   } else {
     if (kind === "manual" || kind === "missing")
-      add("retry", "Check again", `Compares the account in ${app} with what the identity provider says.`);
-    else if (kind) add("retry", "Try again", "Repeats the step that failed.");
-    else add("retry", "Check now", `Compares the account in ${app} with what the identity provider says and applies changes.`);
-    if (kind)
-      add("resolve", "Mark as up to date", `For when you made the change in ${app} by hand. Nothing changes there.`);
-    if (l.held) add("resume", "Resume", `Ends the suspension, so ${who} keeps the use of ${app}.`, "resume");
+      add("retry", "Check", "Syncs with identity provider.");
+    else if (kind) add("retry", "Retry", "Retries failed step.");
+    else add("retry", "Check now", "Syncs with identity provider.");
+    if (kind) add("resolve", "Mark up to date", `Clears issue without changing ${app}.`);
+    if (l.held) add("resume", "Resume", `Restores access in ${app}.`, "resume");
     else if (kind !== "missing")
-      add("suspend", "Suspend", `Locks ${who} out of ${app} until an administrator resumes the account. Nothing is deleted.`, "suspend");
+      add("suspend", "Suspend", "Blocks access until resumed. Keeps data.", "suspend");
   }
   forget();
   if (kind !== "missing")
-    add("delete", "Delete account", `Deletes the account ${accountName(l)} in ${app} and what ${who} keeps in it.`, "delete");
+    add("delete", "Delete account", `Permanently deletes ${accountName(l)} and its data.`, "delete");
   return out;
 }
 
 /** The question before running a setup again that may have created an account the last time. */
 export function secondAccount(who: string, app: string, confirmLabel: string): ConfirmRequest {
   return {
-    title: `Set up ${who}'s ${app} account again?`,
-    description: `The last setup didn't finish properly, so ${app} may have an account for ${who} already. Trying again may create a second one.`,
-    note: `Look in ${app} first. If there is an account, connect it instead.`,
+    title: `Retry ${app} setup for ${who}?`,
+    description: "The previous setup didn't finish. Retrying may create a duplicate account.",
+    note: `Check ${app} first and connect the existing account if found.`,
     confirmLabel,
   };
 }
@@ -466,21 +464,21 @@ function question(a: Account, op: AdminLinkOp): ConfirmRequest | null {
   const app = appName(a);
   switch (op) {
     case "retry":
-      return l.error_kind === "unfinished" ? secondAccount(who, app, "Try again") : null;
+      return l.error_kind === "unfinished" ? secondAccount(who, app, "Retry") : null;
     case "resolve": {
       const keys = l.options_diff.map((d) => d.key).join(", ");
       return {
-        title: `Mark ${who}'s ${app} account as up to date?`,
-        description: `bridgerr takes ${keys ? `the new values for ${keys}` : "the account"} as correct and clears the problem. It does not check.`,
-        note: `Nothing changes in ${app}. Fix the account there first.`,
-        confirmLabel: "Mark as up to date",
+        title: `Mark ${who}'s ${app} account up to date?`,
+        description: `Clears the issue and accepts ${keys ? keys : "current state"} without checking.`,
+        note: `Changes nothing in ${app}.`,
+        confirmLabel: "Mark up to date",
       };
     }
     case "suspend":
       if (l.status === "suspended") return null;
       return {
-        title: `Suspend ${who}'s ${app} account?`,
-        description: `${who} can't use ${app} until an administrator resumes the account. Nothing in it is deleted.`,
+        title: `Suspend ${who} in ${app}?`,
+        description: "Blocks access until an admin resumes it. Data is kept.",
         confirmLabel: "Suspend",
       };
     case "unlink": {
@@ -488,23 +486,23 @@ function question(a: Account, op: AdminLinkOp): ConfirmRequest | null {
       // An automatic service would otherwise surprise the admin with a second account.
       const again =
         s?.provision === "auto" && l.has_access
-          ? `${app} sets accounts up automatically, so bridgerr tries to create a new one at the next check.`
+          ? "Auto-provision will create a new account on next check."
           : undefined;
       if (problemKind(a) === "missing")
         return {
           title: `Disconnect ${who}'s ${app} account?`,
           description: !l.has_access
-            ? `${app} no longer has this account, so bridgerr only forgets it.`
+            ? `Account is missing in ${app}. Removes record from bridgerr.`
             : s?.provision === "auto"
-              ? `${app} no longer has this account. After disconnecting it, bridgerr sets up a new one at the next check.`
-              : `${app} no longer has this account. Disconnecting it lets ${who} set up a new one.`,
+              ? "Removes record. A new account will be created on next check."
+              : `Removes record so ${who} can set up a new account.`,
           confirmLabel: "Disconnect",
         };
       return {
         title: `Disconnect ${who}'s ${app} account?`,
-        description: `The account ${accountName(l)} stays in ${app} with everything in it, ${
-          l.status === "suspended" ? "and stays suspended" : `and ${who} can keep using it`
-        }. bridgerr no longer updates, suspends or deletes it, even if ${who} loses access.\n\nYou can connect it again with its id, ${l.external_id}.`,
+        description: `Keeps ${accountName(l)} in ${app} (${
+          l.status === "suspended" ? "suspended" : "active"
+        }). bridgerr will stop managing it.\n\nReconnect anytime with ID ${l.external_id}.`,
         note: again,
         confirmLabel: "Disconnect",
       };
@@ -512,10 +510,10 @@ function question(a: Account, op: AdminLinkOp): ConfirmRequest | null {
     case "delete":
       return {
         title: `Delete ${who}'s ${app} account?`,
-        description: `This deletes the account ${accountName(l)} in ${app} and what ${who} keeps in it. It can't be undone.\n\nTo keep the account and only stop managing it, disconnect it instead.`,
+        description: `Permanently deletes ${accountName(l)} and its data in ${app}. Can't be undone.\n\nUse Disconnect to stop managing without deleting.`,
         note:
           s?.provision === "auto" && l.has_access
-            ? `${app} sets accounts up automatically, so ${who} gets a new, empty account at the next check.`
+            ? "Auto-provision will create a fresh account on next check."
             : undefined,
         confirmLabel: "Delete account",
         danger: true,
@@ -527,17 +525,17 @@ function question(a: Account, op: AdminLinkOp): ConfirmRequest | null {
 
 /** What a button says when it did not do what it is called. */
 const DIDNT: Record<string, string> = {
-  "Try again": "Trying again didn't work.",
-  "Check again": "Couldn't check the account.",
-  "Check now": "Couldn't check the account.",
-  "Mark as up to date": "Couldn't mark the account as up to date.",
-  Suspend: "Couldn't suspend the account.",
-  "Keep suspended": "Couldn't keep the account suspended.",
-  Resume: "Couldn't resume the account.",
-  "Lift the hold": "Couldn't lift the hold.",
-  Disconnect: "Couldn't disconnect the account.",
-  "Clear failed attempt": "Couldn't clear the failed attempt.",
-  "Delete account": "Couldn't delete the account.",
+  Retry: "Retry failed.",
+  Check: "Check failed.",
+  "Check now": "Check failed.",
+  "Mark up to date": "Couldn't mark up to date.",
+  Suspend: "Couldn't suspend account.",
+  "Keep suspended": "Couldn't hold suspension.",
+  Resume: "Couldn't resume account.",
+  "Lift hold": "Couldn't lift hold.",
+  Disconnect: "Couldn't disconnect account.",
+  "Clear attempt": "Couldn't clear attempt.",
+  "Delete account": "Couldn't delete account.",
 };
 
 /** An operation that didn't work, for the row of its account. */
@@ -550,18 +548,18 @@ export interface Failure {
 
 /** What a retry came to, in terms of what was wrong before. */
 function retried(a: Account, next: AdminLink | null): string {
-  if (!needsAttention(a.link)) return "Account checked";
+  if (!needsAttention(a.link)) return "Checked";
   switch (problemKind(a)) {
     case "setup":
     case "unfinished":
-      return next ? "Account set up" : "Failed attempt cleared";
+      return next ? "Account set up" : "Attempt cleared";
     case "access":
       if (!next) return "Account deleted";
-      return next.status === "suspended" ? "Account suspended" : "Account checked";
+      return next.status === "suspended" ? "Account suspended" : "Checked";
     case "missing":
-      return next ? "The account is there again" : "Account disconnected";
+      return next ? "Account found" : "Disconnected";
     default:
-      return "Account is up to date";
+      return "Up to date";
   }
 }
 
@@ -573,18 +571,18 @@ function report(a: Account, op: AdminLinkOp, next: AdminLink | null, message: st
     case "retry":
       return notify.success(retried(a, next), detail);
     case "resolve":
-      return notify.success("Marked as up to date", detail);
+      return notify.success("Marked up to date", detail);
     case "suspend":
-      return notify.success(a.link.status === "suspended" ? "Account stays suspended" : "Account suspended", detail);
+      return notify.success(a.link.status === "suspended" ? "Suspension held" : "Suspended", detail);
     case "resume":
       if (!next) return notify.success("Hold lifted", where);
       return next.status === "suspended"
-        ? notify.info("Hold lifted, account still suspended", detail)
-        : notify.success("Account resumed", detail);
+        ? notify.info("Hold lifted (still suspended)", detail)
+        : notify.success("Resumed", detail);
     case "unlink":
-      return notify.success(a.link.external_id ? "Account disconnected" : "Failed attempt cleared", detail);
+      return notify.success(a.link.external_id ? "Disconnected" : "Attempt cleared", detail);
     case "delete":
-      return notify.success("Account deleted", detail);
+      return notify.success("Deleted", detail);
   }
 }
 
@@ -635,7 +633,7 @@ export function createLinkOps(onLink: (key: string, link: AdminLink | null) => v
       if (link && op === "retry" && needsAttention(link)) {
         const now = { ...a, link };
         failure = {
-          what: label === "Try again" ? DIDNT[label]! : "Checked, and the problem is still there.",
+          what: label === "Retry" ? DIDNT[label]! : "Issue still present.",
           why: cause(now) || whatToDo(now),
         };
       }
@@ -643,7 +641,7 @@ export function createLinkOps(onLink: (key: string, link: AdminLink | null) => v
       if (err instanceof ApiError && err.status === 401) return null;
       if (err instanceof ApiError) link = err.body?.link;
       failure = {
-        what: DIDNT[label] ?? "That didn't work.",
+        what: DIDNT[label] ?? "Operation failed.",
         why: readable(errorMessage(err), app),
         auditId: err instanceof ApiError ? err.auditId : undefined,
       };
@@ -685,8 +683,8 @@ export function createLinkOps(onLink: (key: string, link: AdminLink | null) => v
       if (fixed.length === 0) return;
       notify.success(
         fixed.length === accounts.length
-          ? `${fixed.length === 2 ? "Both" : `All ${fixed.length}`} accounts are up to date`
-          : `${fixed.length} of ${accounts.length} accounts are up to date`,
+          ? `${fixed.length === 2 ? "Both" : `All ${fixed.length}`} up to date`
+          : `${fixed.length} of ${accounts.length} up to date`,
         `${inWords.format(fixed.length > 3 ? [`${fixed.length} people`] : fixed.map((a) => a.who))} in ${appName(accounts[0]!)}.`,
       );
     },
@@ -803,7 +801,7 @@ export function ConnectAccount(props: {
     setFailure(null);
     try {
       const r = await api.admin.adopt(props.sub, props.service.id, body);
-      notify.success("Existing account connected", `${props.who} in ${app()}.`);
+      notify.success("Account connected", `${props.who} in ${app()}.`);
       if (r.link) props.onConnected(r.link);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return;
@@ -830,49 +828,44 @@ export function ConnectAccount(props: {
           <Match when={search.state().status === "loading"}>
             <p class="m-0 flex items-center gap-2 text-ink-2">
               <span class="spinner" aria-hidden="true" />
-              Looking in {app()} for an account that matches {props.who}
+              Searching {app()}…
             </p>
           </Match>
           <Match when={takenBy()}>
             {(owner) => (
               <p class="m-0">
-                <Show when={found()} fallback={`The account ${app()} has for ${props.who}`}>
+                <Show when={found()} fallback={`Matching account in ${app()}`}>
                   {(c) => (
                     <>
                       Account <code>{c().external_id}</code>
                     </>
                   )}
                 </Show>{" "}
-                is already connected to{" "}
+                is linked to{" "}
                 <a class="link" href={personHref(owner().sub, props.service.id)} onClick={linkClick}>
                   {owner().username}
                 </a>
-                . If it belongs to {props.who}, disconnect it there first.
+                . Disconnect it there first.
               </p>
             )}
           </Match>
           <Match when={free()}>
             <Show when={!typing()}>
-              <p class="m-0">
-                {app()} has an account that matches {props.who}.
-              </p>
+              <p class="m-0">Found matching account in {app()}.</p>
               <Show when={props.unverifiedEmail}>
                 {(email) => (
                   <p class="callout m-0 mt-3" data-tone="warn">
-                    Nobody verified that {email()} belongs to {props.who}. Make sure that this account is
-                    really theirs.
+                    Unverified email ({email()}). Verify ownership before connecting.
                   </p>
                 )}
               </Show>
             </Show>
           </Match>
           <Match when={search.data()?.supported === false}>
-            <p class="m-0">{app()}'s adapter can't search for accounts. Enter the account's id instead.</p>
+            <p class="m-0">Adapter can't search. Enter the account ID.</p>
           </Match>
           <Match when={search.data()}>
-            <p class="m-0">
-              The adapter found no account for {props.who} in {app()}. If there is one, enter its id.
-            </p>
+            <p class="m-0">No match in {app()}. Enter the account ID manually.</p>
           </Match>
         </Switch>
       </div>
@@ -882,14 +875,14 @@ export function ConnectAccount(props: {
         )}
       </Show>
       <Show when={failure()}>
-        {(err) => <ErrorState title="Couldn't connect the account" error={shortened(err(), app())} />}
+        {(err) => <ErrorState title="Couldn't connect account" error={shortened(err(), app())} />}
       </Show>
 
       <Show when={typing() ? null : free()}>
         {(c) => (
           <>
             <dl class="kv">
-              <dt>Account id</dt>
+              <dt>Account ID</dt>
               <dd>
                 <code>{c().external_id}</code>
               </dd>
@@ -902,7 +895,7 @@ export function ConnectAccount(props: {
                 )}
               </For>
             </dl>
-            <Consequence app={app()} who={props.who} />
+            <Consequence app={app()} />
             <div class="flex flex-wrap gap-2">
               <Button
                 class="btn"
@@ -913,7 +906,7 @@ export function ConnectAccount(props: {
                   void connect({ external_id: c().external_id, ...(c().state ? { state: c().state! } : {}) })
                 }
               >
-                Connect this account
+                Connect
               </Button>
               <Button
                 class="btn"
@@ -922,7 +915,7 @@ export function ConnectAccount(props: {
                 ref={(el: HTMLButtonElement) => (otherId = el)}
                 onClick={() => type(true)}
               >
-                Enter another id
+                Enter ID manually
               </Button>
             </div>
           </>
@@ -931,7 +924,6 @@ export function ConnectAccount(props: {
       <Show when={showForm()}>
         <ConnectForm
           app={app()}
-          who={props.who}
           submitting={submitting()}
           onSubmit={connect}
           idField={(el) => (idField = el)}
@@ -953,18 +945,16 @@ function shortened(err: unknown, app: string): unknown {
   );
 }
 
-function Consequence(props: { app: string; who: string }) {
+function Consequence(props: { app: string }) {
   return (
     <p class="m-0 text-ink-2">
-      Nothing in {props.app} changes now. From then on bridgerr updates the account, and suspends or
-      deletes it when {props.who} loses access, as the service is configured.
+      Doesn't modify {props.app} now. bridgerr will manage this account going forward.
     </p>
   );
 }
 
 function ConnectForm(props: {
   app: string;
-  who: string;
   submitting: boolean;
   onSubmit: (body: AdoptRequest) => Promise<void>;
   idField: (el: HTMLInputElement) => void;
@@ -981,16 +971,16 @@ function ConnectForm(props: {
     e.preventDefault();
     const found: { id?: string; state?: string } = {};
     const id = externalId().trim();
-    if (!id) found.id = `Enter the id the account has in ${props.app}.`;
+    if (!id) found.id = "Account ID is required.";
     let state: Record<string, unknown> | undefined;
     if (stateText().trim()) {
       try {
         const parsed: unknown = JSON.parse(stateText());
         if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-          found.state = 'The state has to be a JSON object, such as {"user_id": 42}.';
+          found.state = 'Must be a JSON object, e.g. {"user_id": 42}.';
         else state = parsed as Record<string, unknown>;
       } catch (err) {
-        found.state = `This isn't valid JSON: ${err instanceof Error ? err.message : "it can't be read"}`;
+        found.state = `Invalid JSON: ${err instanceof Error ? err.message : "parse error"}`;
       }
     }
     setErrors(found);
@@ -1002,7 +992,7 @@ function ConnectForm(props: {
   return (
     <form class="grid gap-4" novalidate onSubmit={submit}>
       <Field invalid={!!errors().id}>
-        <FieldLabel class="field-label">Account id</FieldLabel>
+        <FieldLabel class="field-label">Account ID</FieldLabel>
         <Input
           ref={(el: HTMLInputElement) => {
             idField = el;
@@ -1020,8 +1010,7 @@ function ConnectForm(props: {
           spellcheck={false}
         />
         <FieldDescription class="field-desc">
-          What {props.app}'s adapter uses to tell accounts apart: a username, a number or a UUID.
-          bridgerr checks that the account exists if the adapter can.
+          ID used by the adapter (username, number, or UUID).
         </FieldDescription>
         <Show when={errors().id}>
           <FieldError class="field-error" match={true}>
@@ -1031,7 +1020,7 @@ function ConnectForm(props: {
       </Field>
       <Field invalid={!!errors().state}>
         <FieldLabel class="field-label">
-          Adapter state as JSON <span class="font-normal text-ink-3">optional</span>
+          Adapter state (JSON) <span class="font-normal text-ink-3">optional</span>
         </FieldLabel>
         <Textarea
           ref={(el: HTMLTextAreaElement) => (stateField = el)}
@@ -1045,7 +1034,7 @@ function ConnectForm(props: {
           rows={3}
         />
         <FieldDescription class="field-desc">
-          Leave this empty unless the adapter's documentation asks for it.
+          Only needed if required by the adapter.
         </FieldDescription>
         <Show when={errors().state}>
           <FieldError class="field-error" match={true}>
@@ -1053,7 +1042,7 @@ function ConnectForm(props: {
           </FieldError>
         </Show>
       </Field>
-      <Consequence app={props.app} who={props.who} />
+      <Consequence app={props.app} />
       <div class="flex flex-wrap gap-2">
         <Button
           type="submit"
@@ -1062,12 +1051,12 @@ function ConnectForm(props: {
           disabled={props.submitting}
           focusableWhenDisabled
         >
-          Connect account
+          Connect
         </Button>
         <Show when={props.onBack}>
           {(back) => (
             <Button class="btn" disabled={props.submitting} focusableWhenDisabled onClick={() => back()()}>
-              Use the account we found
+              Use match
             </Button>
           )}
         </Show>

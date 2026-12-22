@@ -20,26 +20,26 @@ export function accountTotal(s: AdminService): number {
 
 export function whoMayUse(s: AdminService): Sentence {
   return s.access_groups.length > 0
-    ? ["People in ", ...listed(s.access_groups, "or")]
-    : ["Everyone who can sign in"];
+    ? ["Groups: ", ...listed(s.access_groups, "or")]
+    : ["All signed-in users"];
 }
 
 const REVOKED: Record<AdminService["on_revoke"] | "later", { short: string; sentence: string }> = {
   suspend: {
-    short: "suspended when access ends",
-    sentence: "When access ends, the account is suspended.",
+    short: "suspend on revoke",
+    sentence: "Suspends on revoke.",
   },
   delete: {
-    short: "deleted when access ends",
-    sentence: "When access ends, the account and what is in it are deleted at once.",
+    short: "delete on revoke",
+    sentence: "Deletes immediately on revoke.",
   },
   later: {
-    short: "deleted {time} after access ends",
-    sentence: "When access ends, the account is suspended, and {time} later it is deleted with what is in it.",
+    short: "delete {time} after revoke",
+    sentence: "Suspends on revoke, deletes after {time}.",
   },
   ignore: {
-    short: "left alone when access ends",
-    sentence: "When access ends, the account stays as it is.",
+    short: "keep on revoke",
+    sentence: "Keeps account on revoke.",
   },
 };
 
@@ -50,17 +50,16 @@ function whenAccessEnds(s: AdminService, form: "short" | "sentence"): string {
 
 /** The policy for a list, short enough to compare between services. */
 export function policySummary(s: AdminService): string {
-  const start = s.provision === "auto" ? "Set up automatically" : "Set up on request";
-  return `${start}, ${whenAccessEnds(s, "short")}`;
+  const start = s.provision === "auto" ? "Auto-provision" : "Manual setup";
+  return `${start} · ${whenAccessEnds(s, "short")}`;
 }
 
 export function policySentences(s: AdminService): Sentence {
   return [
     ...whoMayUse(s),
-    s.load_error ? " can use it once its script loads. " : " can use it. ",
-    s.provision === "auto"
-      ? "bridgerr sets up their account without being asked. "
-      : "They set up their own account. ",
+    " · ",
+    s.provision === "auto" ? "Auto-provision" : "Manual setup",
+    " · ",
     whenAccessEnds(s, "sentence"),
   ];
 }
@@ -71,8 +70,8 @@ export function hookHealth(s: AdminService): { runs: string; errors: string; med
   if (runs === 0) return null;
   return {
     runs: `${runs} ${runs === 1 ? "run" : "runs"}`,
-    errors: errors === 0 ? "none failed" : `${errors} failed`,
-    median: p50_ms === null ? "" : `median ${duration(p50_ms)}`,
+    errors: errors === 0 ? "0 errors" : `${errors} failed`,
+    median: p50_ms === null ? "" : `p50 ${duration(p50_ms)}`,
   };
 }
 
@@ -88,44 +87,43 @@ interface HookInfo {
 export const HOOKS: readonly HookInfo[] = [
   {
     id: "options",
-    does: "Works out what the app should know about a person.",
-    without: "The app gets the username, email address and name unchanged.",
+    does: "Maps user profile to app fields.",
+    without: "Passes username, email, and name unchanged.",
   },
   {
     id: "register",
-    does: "Sets up an account.",
-    without: "Nobody can get an account.",
+    does: "Creates accounts.",
+    without: "Can't create accounts.",
   },
   {
     id: "update",
-    does: "Applies profile changes to the account.",
-    without:
-      "Profile changes need you. The account goes out of sync until you make the change in the app and mark it as up to date.",
+    does: "Syncs profile changes.",
+    without: "Profile changes require manual updates.",
   },
   {
     id: "suspend",
-    does: "Suspends an account.",
-    without: "Accounts can't be suspended from here. Do it in the app.",
+    does: "Suspends accounts.",
+    without: "Can't suspend accounts.",
   },
   {
     id: "resume",
-    does: "Brings a suspended account back.",
-    without: "bridgerr can't bring a suspended account back. Do it in the app.",
+    does: "Resumes suspended accounts.",
+    without: "Can't resume accounts.",
   },
   {
     id: "delete",
-    does: "Deletes an account.",
-    without: "Accounts can't be deleted from here, neither by you nor by the person.",
+    does: "Deletes accounts.",
+    without: "Can't delete accounts.",
   },
   {
     id: "status",
-    does: "Checks that the account still exists in the app.",
-    without: "bridgerr doesn't notice when an account disappears from the app.",
+    does: "Checks if accounts still exist.",
+    without: "Won't detect externally deleted accounts.",
   },
   {
     id: "find",
-    does: "Finds the account somebody already has in the app.",
-    without: "To connect an existing account, you have to type its id.",
+    does: "Searches for existing accounts.",
+    without: "Connecting requires entering the ID manually.",
   },
 ];
 

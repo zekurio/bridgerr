@@ -19,19 +19,14 @@ export function AdminServices() {
   const loaded = () => services.data()?.services.filter((s) => !s.load_error) ?? [];
   const title = () => {
     const [only, more] = broken();
-    if (more) return `${broken().length} services don't load`;
-    return only ? `${only.name} doesn't load` : "Services";
+    if (more) return `${broken().length} services failed to load`;
+    return only ? `${only.name} failed to load` : "Services";
   };
   return (
     <>
       <PageHeader title={title()}>
-        <Show
-          when={broken().length > 0}
-          fallback="Each service is one app with its script. You configure them in the YAML files."
-        >
-          {broken().length === 1
-            ? "Its script has an error, so nobody can use it."
-            : "Their scripts have errors, so nobody can use them."}
+        <Show when={broken().length > 0}>
+          {broken().length === 1 ? "Script error." : "Script errors."}
         </Show>
       </PageHeader>
       <Loaded query={services} label="Loading services" rows={5}>
@@ -40,8 +35,7 @@ export function AdminServices() {
             when={data().services.length > 0}
             fallback={
               <Empty title="No services yet">
-                Add one under <code>services</code> in the configuration, point it at a script and
-                restart bridgerr.
+                Add services under <code>services</code> in config and restart.
               </Empty>
             }
           >

@@ -6,22 +6,22 @@ export function loginErrorText(code: string, idpName = "your identity provider")
   const idp = idpName.charAt(0).toUpperCase() + idpName.slice(1);
   switch (code) {
     case "provider_unavailable":
-      return `${idp} didn't answer. Try again in a few minutes.`;
+      return `${idp} didn't respond. Try again shortly.`;
     case "not_completed":
-      return `${idp} ended the sign-in. If you didn't cancel it yourself, ask an administrator whether you may use bridgerr.`;
+      return `Sign-in cancelled by ${idpName}. Contact an admin if you should have access.`;
     case "expired":
-      return "It took too long, or bridgerr restarted in between. Start again.";
+      return "Sign-in timed out. Try again.";
     case "not_verified":
-      return `bridgerr couldn't verify the answer from ${idpName}. Try again, and tell an administrator if it keeps happening.`;
+      return `Couldn't verify sign-in with ${idpName}. Try again or contact an admin.`;
     case "deactivated":
-      return "You are deactivated in bridgerr. Ask an administrator to change that.";
+      return "Account deactivated. Contact an admin.";
     case "username_taken":
-      return "Somebody else has your username here. An administrator has to sort that out.";
+      return "Username already in use. Contact an admin.";
     case "username_invalid":
-      return `Your username has characters that bridgerr doesn't accept. Ask an administrator to change it in ${idpName}.`;
+      return `Invalid username characters. Contact an admin to update it in ${idpName}.`;
     case "internal":
-      return "bridgerr couldn't save the sign-in. Try again, and tell an administrator if it keeps happening.";
+      return "Couldn't save sign-in. Try again or contact an admin.";
     default:
-      return "Try again, and tell an administrator if it keeps happening.";
+      return "Sign-in failed. Try again or contact an admin.";
   }
 }

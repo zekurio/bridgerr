@@ -76,7 +76,7 @@ async function request<T>(method: "GET" | "POST", path: string, body?: unknown):
       cache: "no-store",
     });
   } catch {
-    throw new ApiError(0, null, "Can't reach bridgerr. Check your connection and try again.");
+    throw new ApiError(0, null, "Can't reach bridgerr. Check your connection.");
   }
   let json: unknown = null;
   const text = await res.text();
@@ -91,7 +91,7 @@ async function request<T>(method: "GET" | "POST", path: string, body?: unknown):
   const err = new ApiError(
     res.status,
     isErrorBody(json) ? json : null,
-    `Request failed with status ${res.status}.`,
+    `Request failed (${res.status}).`,
   );
   if (res.status === 401) unauthenticatedHandler?.();
   throw err;

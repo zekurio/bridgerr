@@ -48,18 +48,18 @@ export function readEntryNumber(text: string): number | null {
 /** Kinds of events for the filter: an event's name, or its beginning and a "*". */
 export const EVENT_KINDS: readonly { value: string; label: string }[] = [
   { value: "login", label: "Sign-ins" },
-  { value: "register", label: "Accounts set up" },
+  { value: "register", label: "Account setups" },
   { value: "update", label: "Updates" },
   { value: "suspend", label: "Suspensions" },
-  { value: "resume", label: "Accounts resumed" },
+  { value: "resume", label: "Resumes" },
   { value: "delete", label: "Deletions" },
   { value: "status", label: "Account checks" },
   { value: "action:*", label: "Actions" },
-  { value: "find", label: "Searches for an existing account" },
-  { value: "adopt", label: "Existing accounts connected" },
+  { value: "find", label: "Account searches" },
+  { value: "adopt", label: "Accounts connected" },
   { value: "unlink", label: "Accounts disconnected" },
-  { value: "resolve", label: "Marked as up to date" },
-  { value: "scim.*", label: "Identity provider changes" },
+  { value: "resolve", label: "Resolved" },
+  { value: "scim.*", label: "SCIM events" },
   { value: "connection.check", label: "Connection checks" },
   { value: "adapter.reload", label: "Script reloads" },
 ];
@@ -89,14 +89,10 @@ export function auditSentence(e: AuditEntry, services: readonly AdminService[]):
   const doer = admin ?? "bridgerr";
   const account: Sentence = [possessive(person), " ", where, " account"];
   const cause =
-    e.actor_type === "scim"
-      ? " after a change in the identity provider"
-      : e.actor_type === "system"
-        ? " during a regular check"
-        : "";
+    e.actor_type === "scim" ? " (SCIM)" : e.actor_type === "system" ? " (scheduled)" : "";
   const did = (past: string, base: string, tail = ""): Sentence => [
     doer,
-    failed ? ` couldn't ${base} ` : ` ${past} `,
+    failed ? ` failed to ${base} ` : ` ${past} `,
     ...account,
     tail + cause,
   ];
@@ -104,69 +100,60 @@ export function auditSentence(e: AuditEntry, services: readonly AdminService[]):
   if (e.event.startsWith("action:")) {
     const label = name(eventText(e.event, service?.actions));
     return failed
-      ? [name(person), " tried ", label, " in ", where, ", but it failed"]
-      : [name(person), " used ", label, " in ", where];
+      ? [name(person), " failed ", label, " on ", where]
+      : [name(person), " ran ", label, " on ", where];
   }
 
   switch (e.event) {
     case "login":
-      return [name(person), failed ? " couldn't sign in" : " signed in"];
+      return [name(person), failed ? " sign-in failed" : " signed in"];
     case "register":
       if (!self) return did("set up", "set up");
-      return [name(person), failed ? " couldn't set up their " : " set up their ", where, " account"];
+      return [name(person), failed ? " failed to set up " : " set up ", where];
     case "update":
-      if (e.outcome === "skipped") return [...account, ` needs an update by hand${cause}`];
+      if (e.outcome === "skipped") return [...account, ` needs manual update${cause}`];
       return did("updated", "update");
     case "suspend":
       return did("suspended", "suspend");
     case "resume":
-      if (e.outcome === "skipped") return [doer, " released ", ...account, ", which stays suspended"];
+      if (e.outcome === "skipped") return [doer, " lifted hold on ", ...account, " (still suspended)"];
       return did("resumed", "resume");
     case "delete":
-      if (e.outcome === "skipped") return [...account, ` is going to be deleted${cause}`];
+      if (e.outcome === "skipped") return [...account, ` scheduled for deletion${cause}`];
       if (self && !BY_POLICY.test(e.message))
-        return [name(person), failed ? " couldn't delete their " : " deleted their ", where, " account"];
+        return [name(person), failed ? " failed to delete " : " deleted ", where];
       return did("deleted", "delete");
     case "status":
-      if (failed) return ["A check of ", ...account, " failed"];
-      return self ? [name(person), " checked their ", where, " account"] : did("checked", "check");
+      if (failed) return ["Check failed for ", ...account];
+      return self ? [name(person), " checked ", where] : did("checked", "check");
     case "sync":
-      return [...account, ` is back in sync${cause}`];
+      return [...account, ` synced${cause}`];
     case "options":
-      return ["bridgerr couldn't work out ", possessive(person), " details for ", where, cause];
+      return ["options() failed for ", name(person), " on ", where, cause];
     case "find":
-      return [doer, failed ? " couldn't look for " : " looked for ", possessive(person), " existing ", where, " account"];
+      return [doer, failed ? " search failed in " : " searched ", where, " for ", name(person)];
     case "adopt":
-      return [
-        doer,
-        failed ? " couldn't connect " : " connected ",
-        name(person),
-        " to an existing ",
-        where,
-        " account",
-      ];
+      return [doer, failed ? " failed to connect " : " connected ", name(person), " in ", where];
     case "unlink":
-      return [doer, failed ? " couldn't unlink " : " unlinked ", ...account];
+      return [doer, failed ? " failed to disconnect " : " disconnected ", ...account];
     case "resolve":
-      return [doer, " marked ", ...account, " as up to date"];
+      return [doer, " marked ", ...account, " up to date"];
     case "connection.check":
-      return [doer, " checked a connection", failed ? ", and it failed" : ""];
+      return [doer, " checked connection", failed ? " (failed)" : ""];
     case "adapter.reload":
-      return failed
-        ? ["bridgerr couldn't load the new ", where, " script"]
-        : ["bridgerr loaded a new ", where, " script"];
+      return failed ? ["Failed to reload ", where, " script"] : ["Reloaded ", where, " script"];
     case "scim.user.create":
-      return ["The identity provider added ", name(person)];
+      return ["SCIM added ", name(person)];
     case "scim.user.update":
-      return ["The identity provider changed ", possessive(person), " profile"];
+      return ["SCIM updated ", name(person)];
     case "scim.user.delete":
-      return ["The identity provider removed ", name(person)];
+      return ["SCIM removed ", name(person)];
     case "scim.group.create":
-      return ["The identity provider added a group"];
+      return ["SCIM added group"];
     case "scim.group.update":
-      return ["The identity provider changed a group"];
+      return ["SCIM updated group"];
     case "scim.group.delete":
-      return ["The identity provider removed a group"];
+      return ["SCIM removed group"];
   }
   // An event this version of the interface doesn't know still names its parts.
   return [
@@ -233,12 +220,12 @@ export function repeatsFailures(row: readonly AuditEntry[]): string[] {
 export function auditCause(e: AuditEntry): string {
   switch (e.actor_type) {
     case "user":
-      return `${auditPerson(e)}, signing in or using the portal`;
+      return `${auditPerson(e)} (portal)`;
     case "admin":
-      return `${e.actor}, as an administrator`;
+      return `${e.actor} (admin)`;
     case "scim":
-      return "A change in the identity provider";
+      return "Identity provider (SCIM)";
     case "system":
-      return "bridgerr, on its own";
+      return "bridgerr (scheduled)";
   }
 }

@@ -19,7 +19,7 @@ func TestAdminRetryTellsWhoGetsTheSecret(t *testing.T) {
 	}
 	r := root.want(root.post("/api/v1/admin/links/ada-sub/demo/retry", nil), 200)
 	msg, _ := r.get("message").(string)
-	if !strings.Contains(msg, "The owner will see") || r.get("link", "status") != "active" {
+	if !strings.Contains(msg, "One-time secret ready") || r.get("link", "status") != "active" {
 		t.Fatalf("retry: %s", r.raw)
 	}
 	mine := root.want(root.post("/api/v1/pending-secrets", nil), 200)
@@ -53,7 +53,7 @@ func TestHoldWithoutAnAccount(t *testing.T) {
 	}
 
 	card := ada.service("demo")
-	if msg, _ := card["status_message"].(string); card["status"] != "unlinked" || card["can"].(map[string]any)["activate"] != false || !strings.Contains(msg, "administrator") {
+	if msg, _ := card["status_message"].(string); card["status"] != "unlinked" || card["can"].(map[string]any)["activate"] != false || !strings.Contains(msg, "admin") {
 		t.Fatalf("card: %v", card)
 	}
 	ada.want(ada.post("/api/v1/services/demo/activate", nil), 409)

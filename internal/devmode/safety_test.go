@@ -49,7 +49,7 @@ func TestAnotherWebsiteCannotSignIn(t *testing.T) {
 		// With --base-url bridgerr itself is another site, so asking works.
 		v = d.visitor()
 		page, body := get(v, "/auth/login", site)
-		if page.StatusCode != 200 || !strings.Contains(body, "Who are you today?") {
+		if page.StatusCode != 200 || !strings.Contains(body, "Dev sign-in") {
 			t.Fatalf("Sec-Fetch-Site %q: the sign-in page answers %d", site, page.StatusCode)
 		}
 		for _, choice := range []string{"&persona=uma", "&custom_username=sam"} {

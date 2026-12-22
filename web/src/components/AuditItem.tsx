@@ -88,12 +88,12 @@ export function AuditItem(props: {
             </ol>
           </Show>
           <dl class={["kv", { "mt-4": !!e().message || e().logs.length > 0 }]}>
-            <dt>Started by</dt>
+            <dt>Actor</dt>
             <dd>{auditCause(e())}</dd>
             <dt>Time</dt>
             <dd>{absoluteTime(e().ts)}</dd>
             <Show when={e().duration_ms > 0}>
-              <dt>Took</dt>
+              <dt>Duration</dt>
               <dd>{duration(e().duration_ms)}</dd>
             </Show>
             <Show when={e().user_sub}>
@@ -102,9 +102,9 @@ export function AuditItem(props: {
                 <a class="link" href={`/admin/people/${encodeURIComponent(e().user_sub)}`} onClick={linkClick}>
                   {auditPerson(e())}
                 </a>
-                ,{" "}
+                {" · "}
                 <a class="link" href={auditHref({ user: e().user_sub })} onClick={linkClick}>
-                  entries about them
+                  Filter
                 </a>
               </dd>
             </Show>
@@ -119,9 +119,9 @@ export function AuditItem(props: {
                     </a>
                   )}
                 </Show>
-                ,{" "}
+                {" · "}
                 <a class="link" href={auditHref({ service: e().service_id })} onClick={linkClick}>
-                  its entries
+                  Filter
                 </a>
               </dd>
             </Show>

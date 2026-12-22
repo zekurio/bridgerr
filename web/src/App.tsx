@@ -98,7 +98,7 @@ export function App(): JSX.Element {
     (idpName) => {
       if (idpName === undefined || !loginError || loginErrorShown) return;
       loginErrorShown = true;
-      notify.error(new Error(loginErrorText(loginError, idpName)), "A sign-in attempt failed");
+      notify.error(new Error(loginErrorText(loginError, idpName)), "Sign-in failed");
       navigate(currentReturnTo(), { replace: true });
     },
   );
@@ -153,7 +153,7 @@ function Splash() {
 }
 
 const THEMES: { value: ThemeChoice; label: string; icon: typeof IconMonitor }[] = [
-  { value: "system", label: "Match my device", icon: IconMonitor },
+  { value: "system", label: "System", icon: IconMonitor },
   { value: "light", label: "Light", icon: IconSun },
   { value: "dark", label: "Dark", icon: IconMoon },
 ];
@@ -173,7 +173,7 @@ function PersonMenu(props: { me: Me; onSignOut: () => void }) {
             <span class="block truncate text-ink" title={props.me.user.email}>
               {props.me.user.email || props.me.user.username}
             </span>
-            Signed in through {props.me.idp_name}
+            Via {props.me.idp_name}
           </MenuGroupLabel>
           <MenuItem class="popup-item" onClick={props.onSignOut}>
             <IconSignOut />
@@ -270,7 +270,7 @@ function Shell(props: { me: Me; onSignedOut: () => void }) {
         {/* One page needs no navigation. */}
         <Show when={props.me.is_admin}>
           <nav aria-label="Main" class="top-nav">
-            <NavLink href="/">Your apps</NavLink>
+            <NavLink href="/">Apps</NavLink>
             <For each={ADMIN_NAV}>
               {(r) => (
                 <NavLink href={r.path} section={r.section}>
@@ -359,13 +359,13 @@ function Outdated() {
             when={gone()}
             fallback={
               <>
-                <h1 class="max-w-[14ch]">This page didn't load</h1>
-                <p>bridgerr was probably updated while you had it open. Reload to get the new version.</p>
+                <h1 class="max-w-[14ch]">Page failed to load</h1>
+                <p>bridgerr may have updated. Reload to continue.</p>
               </>
             }
           >
             <h1 class="max-w-[14ch]">Can't reach bridgerr</h1>
-            <p>Check your connection. If that works, bridgerr itself is down.</p>
+            <p>Check your connection or try again.</p>
           </Show>
           <button type="button" class="btn mt-6" onClick={again}>
             {gone() ? "Try again" : "Reload"}
@@ -379,8 +379,8 @@ function Outdated() {
 function NotFound() {
   return (
     <div class="page">
-      <DeadEnd title="This page doesn't exist">
-        There is nothing at <code class="wrap-anywhere">{location().path}</code>.
+      <DeadEnd title="Page not found">
+        Nothing at <code class="wrap-anywhere">{location().path}</code>.
       </DeadEnd>
     </div>
   );

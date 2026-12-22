@@ -27,14 +27,14 @@ export function SignedOut(props: {
     <main class="gate">
       <Mark working={leaving()} />
       <h1 ref={(el) => (heading = el)} tabindex={-1} class="outline-none">
-        Sign in to reach your apps
+        Sign in
       </h1>
       <Show when={loginError()}>
         {(code) => (
           <div class="callout mt-7 flex max-w-xl gap-3" data-tone="danger" role="alert">
             <IconAlert class="mt-1 size-5 flex-none text-danger" />
             <div>
-              <p class="m-0 font-semibold">Signing in didn't work</p>
+              <p class="m-0 font-semibold">Sign-in failed</p>
               <p class="m-0 wrap-anywhere">{loginErrorText(code(), provider())}</p>
             </div>
           </div>
@@ -49,10 +49,7 @@ export function SignedOut(props: {
       >
         {provider() ? `Sign in with ${provider()}` : "Sign in"}
       </a>
-      <p class="m-0 mt-5 max-w-[46ch] text-ink-2">
-        This is bridgerr. It sets up and looks after your accounts in apps that can't sign you in
-        themselves.
-      </p>
+      <p class="m-0 mt-5 max-w-[46ch] text-ink-2">Account management for your apps.</p>
     </main>
   );
 }

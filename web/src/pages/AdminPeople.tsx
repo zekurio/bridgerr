@@ -185,7 +185,7 @@ export function AdminPeople(props: { onChange: () => void }) {
     (query.data()?.users ?? []).reduce((n, u) => n + u.links.filter(needsAttention).length, 0);
   const title = () => {
     if (affected() === 0) return "People";
-    return affected() === 1 ? "1 account needs you" : `${affected()} accounts need you`;
+    return affected() === 1 ? "1 account needs attention" : `${affected()} accounts need attention`;
   };
   const listed = createMemo(() =>
     found().filter((u) => {
@@ -227,7 +227,7 @@ export function AdminPeople(props: { onChange: () => void }) {
                 ref={(el: HTMLInputElement) => (searchField = el)}
                 type="search"
                 class="field-input people-search ps-8"
-                placeholder="Name, email or account id"
+                placeholder="Name, email, or account ID"
                 value={q()}
                 onValueChange={search}
               />
@@ -243,12 +243,12 @@ export function AdminPeople(props: { onChange: () => void }) {
           </>
         }
       >
-        <Show when={query.data()} fallback="Who has an account where, and what needs you.">
-          {(d) => <Facts overview={d().overview} users={d().users} calm={affected() === 0} />}
+        <Show when={query.data()}>
+          {(d) => <Facts overview={d().overview} users={d().users} />}
         </Show>
       </PageHeader>
       <p class="sr-only" role="status">
-        {ops.running() || (refreshed() ? `Refreshed. ${affected() === 0 ? "Nothing needs you" : title()}.` : "")}
+        {ops.running() || (refreshed() ? `Refreshed. ${affected() === 0 ? "All clear" : title()}.` : "")}
       </p>
 
       <Switch>
@@ -261,13 +261,12 @@ export function AdminPeople(props: { onChange: () => void }) {
           )}
         </Match>
         <Match when={query.data()?.users.length === 0}>
-          <Empty title="Nobody yet">
+          <Empty title="No people yet">
             <Show
               when={query.data()?.overview.scim_enabled}
-              fallback="People appear here after they sign in for the first time."
+              fallback="People appear on first sign-in."
             >
-              People appear here after they sign in for the first time, or as soon as the identity
-              provider sends them through SCIM.
+              People appear on first sign-in or via SCIM.
             </Show>
           </Empty>
         </Match>
@@ -281,7 +280,7 @@ export function AdminPeople(props: { onChange: () => void }) {
             >
               {/* The page's title says it already for everybody who can see it. */}
               <h2 id="problems-h" class="sr-only">
-                What needs you
+                Needs attention
               </h2>
               <ul class="problems">
                 <For each={problems()} keyed={(p) => p.service}>
@@ -306,7 +305,7 @@ export function AdminPeople(props: { onChange: () => void }) {
                     All
                   </SegmentedControlItem>
                   <SegmentedControlItem value="attention" class="segmented-item">
-                    Needs you
+                    Issues
                   </SegmentedControlItem>
                   <SegmentedControlItem value="inactive" class="segmented-item">
                     Inactive
@@ -314,7 +313,7 @@ export function AdminPeople(props: { onChange: () => void }) {
                 </SegmentedControl>
               }
             >
-              Who has what
+              Directory
             </SectionTitle>
             <p class="sr-only" role="status">
               {plural(listed().length, "person", "people")} shown
@@ -325,10 +324,10 @@ export function AdminPeople(props: { onChange: () => void }) {
                 <Empty
                   title={
                     needle()
-                      ? `Nobody matches "${q().trim()}"`
+                      ? `No match for "${q().trim()}"`
                       : show() === "inactive"
-                        ? "Everybody is active"
-                        : "Nobody has an account that needs you"
+                        ? "No inactive people"
+                        : "No issues"
                   }
                 >
                   <Show when={needle()}>
@@ -341,7 +340,7 @@ export function AdminPeople(props: { onChange: () => void }) {
                         searchField?.focus();
                       }}
                     >
-                      Show everybody
+                      Clear search
                     </Button>
                   </Show>
                 </Empty>
@@ -365,7 +364,7 @@ function focusTitle(): void {
 }
 
 /** How many people there are, and how fresh all of this is. */
-function Facts(props: { overview: AdminOverview; users: AdminUser[]; calm: boolean }) {
+function Facts(props: { overview: AdminOverview; users: AdminUser[] }) {
   const inactive = () => props.users.filter((u) => !isActive(u)).length;
   const due = () => {
     const next = props.overview.next_sweep_at;
@@ -373,29 +372,25 @@ function Facts(props: { overview: AdminOverview; users: AdminUser[]; calm: boole
   };
   return (
     <>
-      <Show when={props.calm && props.users.length > 0}>Nothing needs you. </Show>
       {plural(props.users.length, "person", "people")}
-      <Show when={inactive() > 0}>, {inactive()} of them inactive</Show>.{" "}
-      <Show
-        when={props.overview.scim_enabled}
-        fallback="SCIM is off, so changes arrive when people sign in. "
-      >
-        <Show when={props.overview.last_scim_push_at} fallback="SCIM is on, but nothing has arrived yet. ">
-          Last SCIM push <RelTime iso={props.overview.last_scim_push_at} />.{" "}
+      <Show when={inactive() > 0}> ({inactive()} inactive)</Show>
+      {" · "}
+      <Show when={props.overview.scim_enabled} fallback="SCIM off">
+        <Show when={props.overview.last_scim_push_at} fallback="SCIM waiting">
+          SCIM <RelTime iso={props.overview.last_scim_push_at} />
         </Show>
       </Show>
       <Show when={props.overview.last_sweep_at}>
         {(at) => (
           <>
-            Everybody was last checked <RelTime iso={at()} />
+            {" · "}Checked <RelTime iso={at()} />
             <Show when={due()}>
               {(next) => (
                 <>
-                  , next time <RelTime iso={next()} />
+                  {" · "}Next <RelTime iso={next()} />
                 </>
               )}
             </Show>
-            .
           </>
         )}
       </Show>
@@ -414,24 +409,23 @@ function Leaving(props: { accounts: { who: string; link: AdminLink }[]; signIn: 
   );
   return (
     <Show when={n() > 0}>
-      <section class="callout leaving" data-tone="warn" aria-label="Accounts that will be deleted">
+      <section class="callout leaving" data-tone="warn" aria-label="Accounts scheduled for deletion">
         <Show
           when={n() > 1}
           fallback={
             <p class="m-0 max-w-[75ch]">
-              <Whose {...first()} /> has no access any more, so the account will be deleted {dueTime(first().link.delete_at!)}.{" "}
+              <Whose {...first()} /> deletes {dueTime(first().link.delete_at!)}.{" "}
               {props.signIn
-                ? "To keep it, give them access again and ask them to sign in here before that day."
-                : "Give them access again to keep it."}
+                ? "Restore access and have them sign in to cancel."
+                : "Restore access to cancel."}
             </p>
           }
         >
           <p class="m-0 max-w-[75ch]">
-            <strong>{n()} accounts will be deleted</strong>, because the people have no access any more. If that surprises you, look
-            for a group that was renamed.{" "}
+            <strong>{n()} accounts scheduled for deletion.</strong>{" "}
             {props.signIn
-              ? "To keep the accounts, give the people access again and ask them to sign in here before that day."
-              : "Give them access again to keep the accounts."}
+              ? "Restore access and have them sign in to cancel."
+              : "Restore access to cancel."}
           </p>
           <ul>
             <For each={props.accounts.slice(0, SHOWN)}>
@@ -578,7 +572,7 @@ function TroubleRow(props: { trouble: Trouble; ops: LinkOps }) {
   const More = () => (
     <Show when={hidden() > 0}>
       <Button class="btn mt-1" data-size="sm" onClick={showAll}>
-        Show {plural(hidden(), "more person", "more people")}
+        Show {hidden()} more
       </Button>
     </Show>
   );
@@ -661,7 +655,7 @@ function TroubleRow(props: { trouble: Trouble; ops: LinkOps }) {
                 focusableWhenDisabled
                 onClick={() => void props.ops.retryAll(accounts())}
               >
-                {accounts().length === 2 ? "Try both again" : `Try all ${accounts().length} again`}
+                {accounts().length === 2 ? "Retry both" : `Retry all ${accounts().length}`}
                 <span class="sr-only"> in {appName(first())}</span>
               </Button>
             </div>
@@ -762,7 +756,7 @@ function PeopleGrid(props: { users: AdminUser[]; columns: Column[] }) {
           {(b) => (
             <li>
               <MiniTile icon={b().column.icon} name={b().column.name} status={b().status} broken />
-              Adapter doesn't load
+              Adapter error
             </li>
           )}
         </Show>
@@ -849,9 +843,9 @@ function AccountTile(props: {
     const l = link();
     const state = stateLabel(status(), l?.held);
     // The one thing a state alone hides: the account works, and the person has no access.
-    const extra = l && !l.has_access && l.status !== "suspended" ? ", without access" : "";
-    const leaves = l?.delete_at ? `, will be deleted ${dueTime(l.delete_at)}` : "";
-    const broken = props.column.broken ? ", adapter doesn't load" : "";
+    const extra = l && !l.has_access && l.status !== "suspended" ? ", no access" : "";
+    const leaves = l?.delete_at ? `, deletes ${dueTime(l.delete_at)}` : "";
+    const broken = props.column.broken ? ", adapter error" : "";
     return { state: state + extra + leaves + broken, where: `${personName(props.user)} in ${props.column.name}` };
   };
   return (
@@ -1026,7 +1020,7 @@ function PeopleList(props: { users: AdminUser[]; columns: Column[] }) {
                 </h3>
                 <Show
                   when={open().length > 0}
-                  fallback={<p class="m-0 ms-13 text-ink-2">No access to any service</p>}
+                  fallback={<p class="m-0 ms-13 text-ink-2">No access</p>}
                 >
                   <ul class="tile-row">
                     <For each={open()} keyed={(c) => c.id}>
